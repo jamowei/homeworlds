@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { clampCamera, mirrorX, mirrorY, PIECE_SIZES, PIECE_HIT_RADIUS } from './svg.js';
-import { WORLD, MIN_ZOOM, MAX_ZOOM, BANK, playfieldWidth } from '../core/state.js';
+import { WORLD, MIN_ZOOM, MAX_ZOOM, BANK, playfieldWidth, gridPoints, gridPointKey } from '../core/state.js';
 
 const view = { w: 1000, h: 600 };
 
@@ -103,4 +103,12 @@ test('the piece grab halo stays inside its Bank cell', () => {
     2 * radius < closest,
     `two halos span ${2 * radius} units, closest Bank centres are ${closest} apart`,
   );
+});
+
+test('the playfield grid maps onto itself under the guest 180° turn', () => {
+  const points = new Set(gridPoints().map((p) => gridPointKey(p.x, p.y)));
+  for (const point of gridPoints()) {
+    const turned = gridPointKey(mirrorX(point.x, 'guest'), mirrorY(point.y, 'guest'));
+    assert.ok(points.has(turned), `${point.x},${point.y} turns onto a grid point`);
+  }
 });

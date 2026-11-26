@@ -391,6 +391,35 @@
   vector-effect: non-scaling-stroke;
 }
 
+/* The snap lattice: one round dot per intersection, kept at a constant screen
+   size so it stays subtle at every zoom. The rect itself is transparent. */
+.playfield-grid {
+  pointer-events: none;
+}
+
+.grid-dot {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  opacity: 0.45;
+  vector-effect: non-scaling-stroke;
+}
+
+/* The local drop-target ring. Drawn below the piece, so only the rim shows. */
+.grid-target-layer {
+  pointer-events: none;
+}
+
+.grid-target {
+  fill: none;
+  stroke: var(--blue);
+  stroke-width: 2.5;
+  stroke-dasharray: 7 6;
+  opacity: 0.9;
+  vector-effect: non-scaling-stroke;
+}
+
 .bank-slot {
   fill: rgba(154, 167, 191, 0.06);
   stroke: var(--border);

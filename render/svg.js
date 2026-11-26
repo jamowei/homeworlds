@@ -24,6 +24,9 @@ import {
   MIN_ZOOM,
   MAX_ZOOM,
   pieceFacing,
+  gridLayout,
+  nearestFreeGridPoint,
+  occupiedGridPoints,
 } from '../core/state.js';
 
 export const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -39,6 +42,11 @@ export const PIECE_SIZES = Object.freeze({ 1: 56, 2: 68, 3: 80 });
 // 140 apart and the copy fan reaches 18 x 12, so the closest two halo centres
 // are ~116 apart and the radii sum to 112.
 export const PIECE_HIT_RADIUS = 0.7;
+
+// Radius of the drop-target ring in world units. A little larger than the
+// largest piece's grab halo, so the ring stays visible around the piece as it
+// approaches a snap point.
+export const GRID_TARGET_RADIUS = 52;
 
 // Size pips, as fractions of the piece size: radius and the vertical gap
 // between centres. The diameter (0.15x) stays below the gap (0.17x), so the
@@ -193,6 +201,38 @@ export function createRenderer(boardSvg, options = {}) {
     width: playfieldWidth(),
     height: WORLD.height,
   });
+  // The snap lattice: a pattern of dots on the intersections. It is static
+  // geometry and never part of the document. The pattern tile is centred on a
+  // point (half a cell back from the first intersection), so each dot sits in
+  // the middle of its tile and is not clipped in half.
+  const lattice = gridLayout();
+  const gridHalf = lattice.cell / 2;
+  const gridId = `hw-grid-${Math.random().toString(36).slice(2)}`;
+  const gridPattern = el('pattern', {
+    id: gridId,
+    patternUnits: 'userSpaceOnUse',
+    x: lattice.minX - gridHalf,
+    y: lattice.minY - gridHalf,
+    width: lattice.cell,
+    height: lattice.cell,
+  });
+  gridPattern.appendChild(
+    el('path', {
+      class: 'grid-dot',
+      d: `M${lattice.minX},${lattice.minY} l0,0`,
+    }),
+  );
+  const gridLayer = el('rect', {
+    class: 'playfield-grid',
+    x: lattice.minX - gridHalf,
+    y: lattice.minY - gridHalf,
+    width: lattice.maxX - lattice.minX + lattice.cell,
+    height: lattice.maxY - lattice.minY + lattice.cell,
+    fill: `url(#${gridId})`,
+  });
+  // The drop-target ring, drawn below the pieces so the piece sits on top of
+  // it. Local only: the opponent never sees where a piece is about to snap.
+  const boardTarget = el('g', { class: 'grid-target-layer' });
   const slots = el('g', { class: 'bank-slots' });
   const boardPieces = el('g', { class: 'board-pieces' });
   const bankPieces = el('g', { class: 'bank-pieces' });
@@ -210,8 +250,10 @@ export function createRenderer(boardSvg, options = {}) {
   const clip = el('clipPath', { id: clipId });
   clip.appendChild(el('rect', { x: 0, y: 0, width: playfieldWidth(), height: WORLD.height }));
   defs.appendChild(clip);
+  defs.appendChild(gridPattern);
   boardPieces.setAttribute('clip-path', `url(#${clipId})`);
   boardPresence.setAttribute('clip-path', `url(#${clipId})`);
+  boardTarget.setAttribute('clip-path', `url(#${clipId})`);
 
   // One static backdrop per Bank cell. The three overlapping copies sit inside
   // it; nothing reflows when a copy is taken.
@@ -236,6 +278,8 @@ export function createRenderer(boardSvg, options = {}) {
 
   boardSvg.appendChild(defs);
   boardSvg.appendChild(boundary);
+  boardSvg.appendChild(gridLayer);
+  boardSvg.appendChild(boardTarget);
   boardSvg.appendChild(boardPieces);
   boardSvg.appendChild(boardPresence);
   if (bankSvg) {
@@ -577,6 +621,33 @@ export function createRenderer(boardSvg, options = {}) {
     applyDragHighlight();
   }
 
+  // --- Grid snapping ------------------------------------------------------
+  //
+  // The snap lattice is a pure function of the world; the renderer only draws
+  // it and previews the landing point. Dropping a piece lands it on the
+  // nearest free intersection. The Bank has no lattice, so a drop there is
+  // never snapped.
+
+  function gridTargetFor(id, clientX, clientY) {
+    if (!board) return null;
+    if (bankSvg && panelAt(clientX, clientY) === 'bank') return null;
+    const world = toWorld(clientX, clientY);
+    return nearestFreeGridPoint(world.x, world.y, occupiedGridPoints(board.pieces, id));
+  }
+
+  function setGridTarget(point) {
+    boardTarget.replaceChildren();
+    if (!point) return;
+    boardTarget.appendChild(
+      el('circle', {
+        class: 'grid-target',
+        cx: toViewX(point.x),
+        cy: toViewY(point.y),
+        r: GRID_TARGET_RADIUS,
+      }),
+    );
+  }
+
   // --- Pointer input ------------------------------------------------------
   //
   // One pointer drags a piece (move) or pans the board; two pointers
@@ -607,6 +678,7 @@ export function createRenderer(boardSvg, options = {}) {
   function startDrag(id, event) {
     const piece = board?.pieces?.[id];
     if (!piece) return;
+    setGridTarget(null);
     const screen = pieceScreen(piece, panelAt(event.clientX, event.clientY));
     drag = {
       id,
@@ -632,6 +704,7 @@ export function createRenderer(boardSvg, options = {}) {
           emit({ type: 'flip', id });
           if (drag.longPressTimer) clearTimeout(drag.longPressTimer);
           emit({ type: 'drag', id, phase: 'end' });
+          setGridTarget(null);
           drag = null;
           draggingId = null;
           render(board);
@@ -655,6 +728,7 @@ export function createRenderer(boardSvg, options = {}) {
       if (drag) {
         if (drag.longPressTimer) clearTimeout(drag.longPressTimer);
         emit({ type: 'drag', id: drag.id, phase: 'end' });
+        setGridTarget(null);
         draggingId = null;
         drag = null;
       }
@@ -703,7 +777,10 @@ export function createRenderer(boardSvg, options = {}) {
         draggingId = drag.id;
         render(board);
       }
-      if (drag.moved) emitMove(drag.id, event);
+      if (drag.moved) {
+        emitMove(drag.id, event);
+        setGridTarget(gridTargetFor(drag.id, event.clientX, event.clientY));
+      }
       return;
     }
 
@@ -731,9 +808,13 @@ export function createRenderer(boardSvg, options = {}) {
           // Dropped on the Bank panel: send it home to its slot.
           emit({ type: 'send-home', id: drag.id });
         } else {
-          // Dropped on the board: land where the pointer is.
-          const world = toWorld(event.clientX, event.clientY);
-          emit({ type: 'move', id: drag.id, x: world.x, y: world.y, final: true });
+          // Dropped on the board: land on the nearest free snap point. The
+          // piece may slide to a neighbouring point when the nearest one is
+          // taken; the same rule runs on both peers.
+          const target = gridTargetFor(drag.id, event.clientX, event.clientY);
+          if (target) {
+            emit({ type: 'move', id: drag.id, x: target.x, y: target.y, final: true });
+          }
         }
       } else if (!moved && !cancelled && drag.pointerType === 'touch') {
         // A still tap: a second one shortly after sends the piece home.
@@ -746,6 +827,7 @@ export function createRenderer(boardSvg, options = {}) {
         }
       }
       emit({ type: 'drag', id: drag.id, phase: 'end' });
+      setGridTarget(null);
       drag = null;
       draggingId = null;
       // A press that never moved left the DOM untouched; re-rendering here

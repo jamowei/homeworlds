@@ -17,6 +17,13 @@ import {
   bankLayout,
   bankStrip,
   playfieldWidth,
+  GRID,
+  gridLayout,
+  gridPoints,
+  gridPointKey,
+  nearestGridPoint,
+  nearestFreeGridPoint,
+  occupiedGridPoints,
   applyMessage,
   buildCameraMessage,
   buildPieceMessage,
@@ -590,4 +597,98 @@ test('migrateBoard is idempotent and a no-op for a current board', () => {
   assert.equal(migrateBoard(once), once, 'a second pass returns the same document');
   const same = createDocument('g1');
   assert.equal(migrateBoard(same), same, 'current boards are returned unchanged');
+});
+
+// --- Playfield grid ------------------------------------------------------
+
+test('the grid is square and centred on the play field', () => {
+  const layout = gridLayout();
+  assert.equal(layout.cell, GRID.cell);
+  assert.equal(layout.minX, 100);
+  assert.equal(layout.minY, 100);
+  assert.equal(layout.maxX, 3100);
+  assert.equal(layout.maxY, 2100);
+  assert.equal(layout.cols, 31);
+  assert.equal(layout.rows, 21);
+  // The lattice's centre is the play-field centre, so the guest's 180° turn
+  // maps the grid onto itself.
+  assert.equal((layout.minX + layout.maxX) / 2, playfieldWidth() / 2);
+  assert.equal((layout.minY + layout.maxY) / 2, WORLD.height / 2);
+});
+
+test('gridPoints lists every intersection row by row', () => {
+  const points = gridPoints();
+  assert.equal(points.length, 31 * 21);
+  assert.deepEqual(points[0], { x: 100, y: 100 });
+  assert.deepEqual(points.at(-1), { x: 3100, y: 2100 });
+  assert.deepEqual(points[1], { x: 200, y: 100 }, 'x advances within a row');
+  assert.deepEqual(points[31], { x: 100, y: 200 }, 'then y advances');
+});
+
+test('every grid point stays at least the clamping margin from the table edge', () => {
+  for (const point of gridPoints()) {
+    assert.ok(point.x >= 30 && point.x <= playfieldWidth() - 30, `x in bounds: ${point.x}`);
+    assert.ok(point.y >= 30 && point.y <= WORLD.height - 30, `y in bounds: ${point.y}`);
+  }
+});
+
+test('nearestGridPoint rounds to the closest intersection and clamps to the lattice', () => {
+  assert.deepEqual(nearestGridPoint(149, 249), { x: 100, y: 200 });
+  assert.deepEqual(nearestGridPoint(151, 251), { x: 200, y: 300 });
+  assert.deepEqual(nearestGridPoint(0, 0), { x: 100, y: 100 }, 'clamped at the top-left');
+  assert.deepEqual(nearestGridPoint(9999, 9999), { x: 3100, y: 2100 }, 'clamped at the bottom-right');
+});
+
+test('occupiedGridPoints counts only pieces sitting on a point', () => {
+  const doc = createDocument('g1');
+  const a = pieceId('yellow', 1, 1);
+  const b = pieceId('blue', 2, 2);
+  doc.pieces[a] = { ...doc.pieces[a], x: 500, y: 500 };
+  doc.pieces[b] = { ...doc.pieces[b], x: 502, y: 498 }; // off the lattice
+  const occupied = occupiedGridPoints(doc.pieces);
+  assert.ok(occupied.has(gridPointKey(500, 500)));
+  assert.equal(occupied.size, 1, 'the free-floating piece occupies nothing');
+});
+
+test('occupiedGridPoints skips the piece being dragged', () => {
+  const doc = createDocument('g1');
+  const a = pieceId('yellow', 1, 1);
+  doc.pieces[a] = { ...doc.pieces[a], x: 500, y: 500 };
+  assert.equal(occupiedGridPoints(doc.pieces, a).size, 0);
+  assert.equal(occupiedGridPoints(doc.pieces).size, 1);
+});
+
+test('nearestFreeGridPoint returns the nearest point when it is free', () => {
+  const occupied = new Set([gridPointKey(900, 900)]);
+  assert.deepEqual(nearestFreeGridPoint(505, 495, occupied), { x: 500, y: 500 });
+});
+
+test('nearestFreeGridPoint prefers horizontal neighbours before vertical ones', () => {
+  const occupied = new Set([gridPointKey(500, 500)]);
+  // The four direct neighbours are equally far; the horizontal one wins.
+  assert.deepEqual(nearestFreeGridPoint(500, 500, occupied), { x: 400, y: 500 });
+  // Off-centre, the genuinely nearest point still wins over the axis rule.
+  assert.deepEqual(nearestFreeGridPoint(500, 510, occupied), { x: 500, y: 600 });
+});
+
+test('nearestFreeGridPoint prefers left before right and top before bottom', () => {
+  const horizontal = new Set([gridPointKey(500, 500), gridPointKey(600, 500)]);
+  assert.deepEqual(nearestFreeGridPoint(500, 500, horizontal), { x: 400, y: 500 });
+  const vertical = new Set([
+    gridPointKey(500, 500), gridPointKey(400, 500), gridPointKey(600, 500), gridPointKey(500, 600),
+  ]);
+  assert.deepEqual(nearestFreeGridPoint(500, 500, vertical), { x: 500, y: 400 });
+});
+
+test('nearestFreeGridPoint skips a whole crowded row', () => {
+  const occupied = new Set();
+  for (let x = 100; x <= 3100; x += 100) occupied.add(gridPointKey(x, 500));
+  const point = nearestFreeGridPoint(1500, 500, occupied);
+  assert.equal(point.y, 400, 'slides up to the next row');
+  assert.equal(point.x, 1500);
+});
+
+test('nearestFreeGridPoint falls back to the nearest point when all are taken', () => {
+  const occupied = new Set(gridPoints().map((p) => gridPointKey(p.x, p.y)));
+  assert.deepEqual(nearestFreeGridPoint(750, 850, occupied), { x: 800, y: 900 });
 });

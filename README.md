@@ -22,6 +22,15 @@ python3 -m http.server 8000
 
 Danach <http://localhost:8000/> öffnen.
 
+## Spielbrett
+
+Die Spielfläche trägt ein festes Raster aus 100-Einheiten-Quadraten. Beim
+Loslassen rastet jeder Stein auf dem nächsten freien Rasterpunkt ein; ist der
+Punkt besetzt, rutscht er zum nächsten freien Punkt – zuerst seitlich, dann nach
+oben oder unten. Ein Punkt trägt höchstens einen Stein. Das Raster ist reine
+Geometrie, wird nicht im Board gespeichert und ist auf beiden Geräten gleich.
+In der Bank wird nicht eingerastet.
+
 ## Tests
 
 ```sh

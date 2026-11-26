@@ -164,6 +164,119 @@ export function playfieldWidth(worldWidth = WORLD.width) {
   return bankStrip(worldWidth).x - BANK_GAP;
 }
 
+// --- Playfield grid ------------------------------------------------------
+//
+// The playfield carries a fixed square grid. Pieces snap to its intersections
+// on drop, so formations stay tidy and two pieces never land on the same
+// point. The grid is pure geometry: it is not part of the document and is not
+// synced, but both players derive the same lattice from these constants.
+//
+// The lattice is centred on the playfield and inset by the clamping margin
+// HALF_EXTENT so every snap point is a legal piece centre. For the current
+// 3200 x 2200 field this gives 31 x 21 = 651 points from 100..3100 by
+// 100..2100.
+export const GRID = Object.freeze({ cell: 100 });
+
+// A piece within this distance of a point counts as sitting on it when reading
+// an existing document. New drops land exactly on a point, so this only
+// matters for old boards and imported JSON.
+export const GRID_EPSILON = 0.5;
+
+// The legal lattice rectangle: the outermost intersections that still keep a
+// piece centre at least HALF_EXTENT from the table edge.
+export function gridLayout(cell = GRID.cell) {
+  const minX = Math.ceil(HALF_EXTENT / cell) * cell;
+  const minY = Math.ceil(HALF_EXTENT / cell) * cell;
+  const maxX = Math.floor((playfieldWidth() - HALF_EXTENT) / cell) * cell;
+  const maxY = Math.floor((WORLD.height - HALF_EXTENT) / cell) * cell;
+  return {
+    cell,
+    minX,
+    minY,
+    maxX,
+    maxY,
+    cols: Math.round((maxX - minX) / cell) + 1,
+    rows: Math.round((maxY - minY) / cell) + 1,
+  };
+}
+
+// Every snap point, row by row. Cached because the renderer and the snap
+// helper ask for the same list on every pointer move.
+const GRID_POINTS_CACHE = new Map();
+export function gridPoints(cell = GRID.cell) {
+  const cached = GRID_POINTS_CACHE.get(cell);
+  if (cached) return cached;
+  const { minX, minY, maxX, maxY } = gridLayout(cell);
+  const points = [];
+  for (let y = minY; y <= maxY; y += cell) {
+    for (let x = minX; x <= maxX; x += cell) {
+      points.push({ x, y });
+    }
+  }
+  GRID_POINTS_CACHE.set(cell, points);
+  return points;
+}
+
+// The intersection nearest to a world point. Coordinates are clamped to the
+// legal lattice rectangle, so a drop near the edge still lands on a point.
+export function nearestGridPoint(x, y, cell = GRID.cell) {
+  const { minX, minY, maxX, maxY } = gridLayout(cell);
+  return {
+    x: clamp(Math.round(x / cell) * cell, minX, maxX),
+    y: clamp(Math.round(y / cell) * cell, minY, maxY),
+  };
+}
+
+export function gridPointKey(x, y) {
+  return `${x},${y}`;
+}
+
+// The snap points occupied by pieces in a document. A piece counts as
+// occupying a point when its centre is within GRID_EPSILON of it; the piece
+// being dragged is excluded so it can be dropped onto its own point.
+export function occupiedGridPoints(pieces, excludeId = null, cell = GRID.cell) {
+  const occupied = new Set();
+  for (const piece of Object.values(pieces || {})) {
+    if (!piece || piece.id === excludeId) continue;
+    const point = nearestGridPoint(piece.x, piece.y, cell);
+    if (Math.abs(piece.x - point.x) <= GRID_EPSILON && Math.abs(piece.y - point.y) <= GRID_EPSILON) {
+      occupied.add(gridPointKey(point.x, point.y));
+    }
+  }
+  return occupied;
+}
+
+// The nearest unoccupied snap point. Ties are broken horizontally first: the
+// smaller vertical offset wins, so a piece dropped on a busy point slides
+// sideways before it slides up or down. Then the smaller x wins (left before
+// right), and row-major order settles a vertical tie (top before bottom). If
+// every point is occupied (impossible with 36 pieces on 651 points) the nearest
+// point is returned as a safe fallback.
+export function nearestFreeGridPoint(x, y, occupied = new Set(), cell = GRID.cell) {
+  const fallback = nearestGridPoint(x, y, cell);
+  if (!occupied.has(gridPointKey(fallback.x, fallback.y))) return fallback;
+  let best = null;
+  let bestDistance = Infinity;
+  let bestDy = Infinity;
+  for (const point of gridPoints(cell)) {
+    if (occupied.has(gridPointKey(point.x, point.y))) continue;
+    const dx = point.x - x;
+    const dy = point.y - y;
+    const distance = dx * dx + dy * dy;
+    const ady = Math.abs(dy);
+    if (
+      distance < bestDistance ||
+      (distance === bestDistance && ady < bestDy) ||
+      (distance === bestDistance && ady === bestDy && best && point.x < best.x)
+    ) {
+      best = point;
+      bestDistance = distance;
+      bestDy = ady;
+    }
+  }
+  return best || fallback;
+}
+
 const KNOWN_IDS = (() => {
   const ids = new Set();
   for (const color of COLORS) {

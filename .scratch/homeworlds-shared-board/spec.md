@@ -138,6 +138,7 @@ Everything is German UI, matching the tone, colours and dark/light theme of the 
 - One logical world of **3730 × 2200** world units, of which the play field is **3200 × 2200** — still landscape, with more height for large formations; the remaining strip on the right holds the Bank. Its **boundary is drawn as a fixed rectangle in world coordinates**, so players can see exactly where the table ends; it pans and zooms with the camera, and the camera is clamped so it can never be lost off-screen.
 - Bank occupies its own fixed panel to the right of the board (4/5 board, 1/5 Bank). The board camera looks only at the play field, so the Bank never covers the game board; the Bank panel is pinned to the Bank strip and does not pan or zoom.
 - Bank grid: **4 colour rows × 3 size columns**, 3 identical copies overlapping within each cell. Static slots — a vacated slot is not reflowed. The cell is sized for the largest piece.
+- Playfield grid: a square lattice of **100 world units**, centred on the play field (intersections at **100…3100 by 100…2100**, 31 × 21 = 651 points), drawn as a faint dot grid in both themes. It is fixed geometry, not part of the document, so both peers derive the same lattice without syncing it. The Bank has no lattice.
 - Piece size is drawn, not just counted: small/medium/large pieces increase in side length (see `PIECE_SIZES` in `render/svg.js`), so relative size reads at a glance.
 - All 36 pieces start as `kind: 'ship'`, ordered in the Bank.
 
@@ -171,7 +172,7 @@ Everything is German UI, matching the tone, colours and dark/light theme of the 
 - **Direction shows ownership.** A ship points away from its owner, towards the other player: on your screen your own ships point up and the opponent's point down; the same ship points the other way on your opponent's screen. Untouched/Bank ships point up for both.
 - **Flip:** right-click toggles triangle↔square, anchored at the piece's centre, preserving colour/size — on a touchscreen, long-press. A star is neutral (shared by both); a star flipped back is a ship of the player who flipped it.
 - **Send home:** double-click returns a piece to its original Bank slot as an upright, neutral ship — or drag it onto the Bank panel; on a touchscreen, double-tap. No confirmation (it is undone by dragging the piece out again).
-- Free drag, overlap allowed, dragged piece brought to front. No snapping, no true stacking, no multi-select (see Out of Scope).
+- **Snapping:** every piece dropped on the play field lands on the nearest free lattice intersection. The lattice is always on; there is no toggle. A piece that would land on an occupied point slides to the nearest free point, preferring horizontal neighbours before vertical ones (left before right, top before bottom). One piece per point, stars and ships alike: no true stacking. While dragging, a local ring previews the landing point; the opponent does not see it. Existing free positions are not re-snapped on load; a piece snaps on its next move. Drops on the Bank are never snapped. Concurrent drops still resolve by per-piece LWW; a transient stack can exist until the next move.
 - Camera: shared pan+zoom; wheel / pinch; anchored at cursor; 25%–100% (current level shown in the toolbar); independent of the per-player piece direction; no independent free-look. The view is **clamped inside the world** — the camera cannot pan the field off-screen, and when zoomed out past the world it stays centred on the axis that no longer fits.
 - Touch: drag = move, **double-tap = send home**, **long-press = flip**, pinch = zoom, background drag = pan.
 - Presence: opponent cursor, opponent drag highlight, connection status, all labelled with the opponent's name.
@@ -190,7 +191,7 @@ Everything is German UI, matching the tone, colours and dark/light theme of the 
 **What makes a good test:** test external behaviour of the pure modules — the visible consequences of inputs (documents in, documents out) — never their internals. A test should be able to change the SVG renderer, the WebRTC adapter, or `localStorage` wiring completely and still pass, because those are not where the logic lives.
 
 **Seams (the primary seam is deliberately the only nontrivial one):**
-- **`core/state`** — target of the bulk of the tests: deterministic initial document and Bank layout; move/clamp and ownership; flip preserving position/colour/size and ownership rules; `pieceFacing` (own/opponent/neutral, stars); send-home returning to slot as a neutral ship; `migrateBoard` re-homing old Bank pieces; Reset; per-piece LWW (newer wins, older ignored); tiebreak; camera LWW; `mergeDocuments`; message validation (bad id, bad colour, NaN coords, unknown kind/owner). Run with `node --test`.
+- **`core/state`** — target of the bulk of the tests: deterministic initial document and Bank layout; move/clamp and ownership; flip preserving position/colour/size and ownership rules; `pieceFacing` (own/opponent/neutral, stars); send-home returning to slot as a neutral ship; `migrateBoard` re-homing old Bank pieces; playfield grid geometry (layout, points, nearest point, occupancy, nearest free point with horizontal-first tie-break); Reset; per-piece LWW (newer wins, older ignored); tiebreak; camera LWW; `mergeDocuments`; message validation (bad id, bad colour, NaN coords, unknown kind/owner). Run with `node --test`.
 - **`signalling`** — pure codec round-trip: blob → URL/paste string → blob is identity; malformed input is rejected.
 - **`render/svg`** — the pure camera maths (`clampCamera`, `zoomAround`, screen/world conversion) is unit-tested; the DOM drawing is verified by manual use.
 - **Transport / storage** — thin shells over the reducer; verified by a small number of integration checks (BroadcastChannel end-to-end in one browser) and manual use, not unit tests.
@@ -205,7 +206,7 @@ Everything is German UI, matching the tone, colours and dark/light theme of the 
 - **Spectators and more than two players.** Not covered by this spec and not planned.
 - **A list of multiple saved games.** One slot per `gameId` only.
 - **Undo / redo and move history.**
-- **True stacking / snapping / grouping** of pieces.
+- **True stacking / grouping** of pieces (a snap point holds at most one piece).
 - **Independent (non-synced) camera** or "free look".
 - **Accounts, login, cloud save, any application server, or analytics.**
 - **Multi-select / marquee / group drag.** (May be expanded later.)
