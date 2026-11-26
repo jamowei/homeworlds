@@ -23,7 +23,7 @@ Die Spielbrett-Daten bleiben Peer-to-Peer; Cloudflare sieht nur Signaling.
 | 7 | Reconnect | WS-only: gleicher Transport + gleiche `RTCPeerConnection` via `renegotiate()`; bei `failed`/Reload: neuer PC + DataChannel, danach genau ein Merge-Sync |
 | 8 | Reload | `clientId` in `sessionStorage`, ersetzt den Altsocket im DO; Close `4006` ist terminal (kein Reconnect-Loop) |
 | 9 | Gast-Renegotiation | `acceptRenegotiation(blob)` auf der bestehenden PC; Host-`answered` wird zurückgesetzt |
-| 10 | Room-Parameter | `?room` wird nach dem Join aus der URL entfernt und nur im Tab-State gehalten; manueller Fallback-Link enthält keine Room-ID |
+| 10 | Room-Parameter | `?room` wird direkt nach der Übernahme in den Tab-State (vor dem Join) aus der URL entfernt und nur im Tab-State gehalten; manueller Fallback-Link enthält keine Room-ID |
 | 11 | Rate-Limit | 60 Nachrichten / 10 s pro Socket; Candidate-Batches zählen als eine Nachricht |
 
 ## 2. Ausgangslage
@@ -111,11 +111,11 @@ Alle Nachrichten sind JSON, maximal 64 KB.
 | Typ | Richtung | Payload | Bedeutung |
 | --- | --- | --- | --- |
 | `welcome` | Server → Client | `{v:1, peerCount, role}` | WS ist bereit |
-| `peer-joined` | Server → Host | `{peerCount:2}` | Gast ist verbunden |
-| `peer-left` | Server → Client | `{role}` | anderer Socket ist weg |
+| `peer-joined` | Server → Host | `{peerCount:2, clientId, replaced}` | Gast ist verbunden |
+| `peer-left` | Server → Client | `{role, clientId}` | anderer Socket ist weg |
 | `offer` | Host → Gast | `{blob}` | volles WebRTC-Angebot `{v,role,gameId,sdp}` |
 | `answer` | Gast → Host | `{blob}` | volle WebRTC-Antwort `{v,role,gameId,sdp}` |
-| `candidate` | beide | `{candidates:[…]}` | gebatchte ICE-Kandidaten; leeres Array = Ende |
+| `candidate` | beide | `{candidates:[…], ufrag}` | gebatchte ICE-Kandidaten + SDP-Generation; leeres Array = Ende |
 | `bye` | beide | `{}` | bewusstes Verlassen |
 | `room-full` | Server → Client | `{code:4001}` | dritter Peer abgewiesen |
 | `room-expired` | Server → Client | `{code:4004}` | 2-h-TTL abgelaufen |
@@ -127,11 +127,26 @@ Alle Nachrichten sind JSON, maximal 64 KB.
 - Das DO puffert keine Offer/Answer-Nachrichten.
 - Der Host wartet beim Erst-Offer auf `peer-joined`; nach einem Reconnect
   genügt `welcome` mit `peerCount:2` (§6.4).
-- Unbekannte Typen, falsche Rollen, zu große Nachrichten werden verworfen.
+- Genau eine Klassifikation: ein unbekannter `type` wird **verworfen, ohne
+  Close**; jede andere ungültige Form oder Größe (kein JSON, fehlende
+  Pflichtfelder, > 64 KB) ergibt `error` `4002` + Close `4002`; der Client darf
+  danach reconnecten (nicht terminal). Falsche Rolle oder Protokollfehler:
+  `error` `4005` + Close `4005` (terminal).
+- `replaced:true` steht nur in `peer-joined`, wenn das DO dabei einen alten
+  Socket derselben `clientId` markiert und geschlossen hat (Gast-Reload,
+  Tab-Duplikat); bei einem frischen Join ohne Vorgänger ist es `false` (§8.2).
+  Der Host entscheidet daran, ob er ein neues Offer schickt (§6.1 Schritt 11).
+- `clientId` steht in `peer-joined`/`peer-left`, damit der Host den
+  Signalisierungs-Peer zuordnen kann (separate Map, §6.4). Kein `clientId`-Key
+  in `createPeerRegistry()` und keine Änderung an `hello.by`/`PEER_ID` (§10.5).
+  `clientId` wird nie geloggt (§8.1).
 - `offer`/`answer` tragen den **vollen** manuellen Blob (`{v, role, gameId, sdp}`).
   `createAnswer(blob)` und `acceptAnswer(blob)` bleiben dadurch unverändert.
 - `candidates: []` ist gültig und beendet die Kandidatensammlung. Candidates
   werden gebatcht gesendet; ein Batch zählt als eine Nachricht.
+- Jeder `candidate`-Batch trägt den `ufrag` seiner SDP-Generation. Der
+  Empfänger verwirft Batches mit altem `ufrag` (§9.3); aus den ICE-a-lines
+  allein ist der `ufrag` nicht ableitbar, deshalb steht er im Envelope.
 - Keine Board-Nachrichten (`move`, `flip`, `sync`, `hello`) über den Worker.
   Signal-`bye` bleibt im Signalling-Client und wird nicht in den Hub gespeist;
   Board-`bye` läuft weiter über den DataChannel.
@@ -140,7 +155,8 @@ Alle Nachrichten sind JSON, maximal 64 KB.
   markiert; sein spätes `webSocketClose` darf kein `peer-left` senden. Ohne
   diese Regel blockiert ein Reload den Raum bzw. ein Tab-Duplikat erzeugt einen
   Reconnect-Pingpong.
-- **Rate-Limit pro Socket:** 60 Nachrichten / 10 s; darüber `4003` und Close.
+- **Rate-Limit pro Socket:** 60 Nachrichten / 10 s; darüber `error` `4003` +
+  Close `4003`, **nicht** terminal (Reconnect erlaubt, §6.4/§15).
   Ein Candidate-Batch zählt als eine Nachricht. Die Zählung liegt in
   `worker/room-protocol.js` (reine Funktion); sie bekommt `now` bzw. eine
   Timestamp-Liste als Parameter, damit sie ohne Timer testbar bleibt.
@@ -149,12 +165,12 @@ Alle Nachrichten sind JSON, maximal 64 KB.
 
 | Code | Bedeutung |
 | --- | --- |
-| `4000` | ungültige Room-ID / Parameter |
-| `4001` | Raum voll |
-| `4002` | Nachricht ungültig |
-| `4003` | Rate-Limit |
-| `4004` | Raum abgelaufen |
-| `4005` | falsche Rolle / Protokollfehler |
+| `4000` | ungültige Room-ID / Parameter; terminal |
+| `4001` | Raum voll; terminal |
+| `4002` | Nachricht ungültig/zu groß; nicht terminal (Reconnect erlaubt) |
+| `4003` | Rate-Limit; nicht terminal (Reconnect erlaubt) |
+| `4004` | Raum abgelaufen; terminal |
+| `4005` | falsche Rolle / Protokollfehler; terminal |
 | `4006` | Socket ersetzt (anderer Tab / Reload); terminal |
 
 ## 6. Ablauf im Detail
@@ -184,16 +200,23 @@ Alle Nachrichten sind JSON, maximal 64 KB.
 10. `hello`/`sync` wie bisher; der Verbindungsstatus kommt aus `onConnected`,
     nicht aus einem eigenen `waitForConnection`-Aufruf
 11. `peer-left` beendet **nicht** das Brett, solange der DataChannel offen ist.
-    Erst bei Transport-`disconnected` den Peer aus der Registry räumen; bei
-    einem neuen Join zuerst den alten Peer ersetzen (Reload-Race, §6.4).
-    `peer-joined` löst nur dann ein neues Offer aus, wenn der DataChannel
-    nicht offen ist.
+    Erst bei Transport-`disconnected` den Peer aus der Registry räumen.
+    `peer-joined` löst ein neues Offer aus, wenn der DataChannel **nicht**
+    offen ist **oder** wenn `replaced === true` (der neue Join hat den alten
+    Socket derselben `clientId` ersetzt, §8.2) — das ist der Gast-Reload, bei
+    dem der alte DataChannel des Hosts noch offen aussehen kann. Ein
+    `peer-joined` mit `replaced:false` bei offenem DataChannel löst kein Offer
+    aus. Das Tab-Duplikat joint normal; der **ersetzte alte** Socket bekommt
+    `4006` (terminal, §6.4) und startet weder Offer noch Reconnect.
+    `replaced:true` bei noch offenem DataChannel heißt: nur `renegotiate()`
+    auf der lebenden PC, **kein** `teardownWebRtc()`.
 
 ### 6.2 Gast: Einladung annehmen
 
-1. `?room=<roomId>` erkennen, in den Tab-State übernehmen und per
-   `history.replaceState` **nur `room`** aus der URL entfernen (andere
-   Query-Parameter wie `game` behalten; analog `clearInviteHash()`); Vorrang
+1. `?room=<roomId>` erkennen, **sofort** in den Tab-State übernehmen und per
+   `history.replaceState` nur `room` aus der URL entfernen — vor jedem Join
+   bzw. WS-Connect (andere Query-Parameter wie `game` behalten; analog
+   `clearInviteHash()`); Vorrang
    vor `?game`/Resume-Gate. Neuer Helfer dafür: `baseUrl()` setzt sich aus
    `location.origin + pathname + search` zusammen und würde `?room` mitnehmen,
    deshalb URL parsen und nur den Schlüssel `room` löschen — `baseUrl()`
@@ -240,6 +263,9 @@ Zwei Fälle trennen: **nur WS weg** (PC/DataChannel lebt) und **PC weg**
 ```text
 WS schließt
   → terminaler Code 4000/4001/4004/4005/4006? → kein Retry, Fehler + Fallback
+    (4002 = Nachricht ungültig/zu groß und 4003 = Rate-Limit sind **nicht**
+    terminal: der Client reconnectet und schickt erst dann wieder, wenn die
+    Verbindung steht)
   → Status „Verbindung wird wiederhergestellt“
   → Backoff 1s, 2s, 4s, 8s, max. 15s; nach 6 Versuchen Stop + Fallback
   → gleicher roomId, gleiche clientId (sessionStorage; Altsocket wird ersetzt, §5)
@@ -253,16 +279,21 @@ WS schließt
   überlebt Reload. Tab-Duplikat erbt sie: Der DO ersetzt einen Socket, der alte
   bekommt `4006`. `4006` ist **terminal** — kein Auto-Reconnect, Hinweis „in
   einem anderen Tab geöffnet“. Sonst verdrängen sich zwei Tabs endlos. Bei
-  `4001`/`4004`/`4005`/`4006` den gespeicherten Room-State löschen, damit kein
-  Retry gegen einen toten Raum läuft.
+  **allen** terminalen Codes (`4000`/`4001`/`4004`/`4005`/`4006`) den
+  gespeicherten Room-State löschen, damit kein Retry gegen einen toten Raum
+  läuft; `4002` (zu groß/ungültig) und `4003` (Rate-Limit) sind nicht terminal
+  und löschen nichts.
 - Schlüssel (versioniert, damit ein Formatwechsel alte Tabs nicht bricht):
-  `hw.signal.v1.clientId` (immer) und `hw.signal.v1.room`
-  (`{roomId, role, gameId}`). Der Host hält die `roomId` zusätzlich nur im
-  Tab-State, damit ein Host-Reload keinen alten Link wiederbelebt. Beim
-  terminalen Fehler wird nur `hw.signal.v1.room` gelöscht, `clientId` bleibt.
-- `pagehide`/`beforeunload`: `bye` senden, dann Socket schließen. Das ist ein
-  sauberes `peer-left`, kein Reconnect-Fall; ohne das wartet der andere Peer
-  auf den WS-Timeout.
+  `hw.signal.v1.clientId` (immer) und `hw.signal.v1.room`. Der Gast speichert
+  dort `{roomId, role, gameId}`, der Host nur `{role, gameId}` — ohne
+  `roomId`, damit ein Host-Reload keinen alten Link wiederbelebt (die
+  `roomId` lebt dann nur im Tab-State). Beim terminalen Fehler wird nur
+  `hw.signal.v1.room` gelöscht, `clientId` bleibt; `4002` löscht nichts.
+- `pagehide`: den bestehenden Handler erweitern
+  (`addEventListener('pagehide', flushSave)`): erst `bye` senden, dann Socket
+  schließen, `flushSave` bleibt erhalten. Das ist ein sauberes
+  `peer-left`, kein Reconnect-Fall; ohne das wartet der andere Peer auf den
+  WS-Timeout.
 - **WS-only-Reconnect ruft weder `attachWebRtc()` noch `teardownWebRtc()`.**
   `attachWebRtc()` beginnt mit `teardownWebRtc()`, das `hub.remove()` und
   `syncedTransports.delete()` ausführt — der Reconnect würde damit die lebende
@@ -274,15 +305,25 @@ WS schließt
 - `peer-left` ist kein Board-Ende: Solange der DataChannel offen ist, bleibt
   das Brett verbunden. Peer-Registry erst bei Transport-`disconnected` räumen.
 - Reload-Race: `peer-joined` kann vor dem DataChannel-Close des alten Gasts
-  kommen. Vor dem neuen Offer `peers.remove(old)` + `teardownWebRtc()` bzw. die
-  Registry auf `clientId` umstellen; sonst antwortet der Host dem neuen Gast
-  mit `reject` (`receiveRemote()`-Pfad).
+  kommen. Vor dem neuen Offer `peers.remove(old)` + `teardownWebRtc()`; sonst
+  antwortet der Host dem neuen Gast mit `reject` (`receiveRemote()`-Pfad).
+  Zuordnung läuft über eine **separate Signalisierungs-Peer-Map** (alter
+  Signalisierungs-Peer → `clientId`), nicht über `createPeerRegistry()`: die
+  bestehende Registry ist auf `{self, limit: 2}` verdrahtet und enthält `self`
+  in `peers` (`transport/peers.js`); ein `clientId`-Key dort würde beim Join
+  des Gasts das Limit reißen und ihn abweisen. `createPeerRegistry()`,
+  `hello.by`/`PEER_ID` und das Prädikat `peers.size() > 1` (§10.5) bleiben
+  unverändert. Welcher Peer zu ersetzen ist, sagt `peer-joined.replaced` +
+  `clientId` — nicht der DataChannel-Zustand.
 - Host-Reload → alter Raum bleibt ohne Host bis zum TTL-Alarm; der Host erzeugt
   über das Resume-Gate einen neuen Raum (neue `roomId`) **für dieselbe
-  `gameId`** (kein `fresh`, kein neues Spiel). Gast-Reload → gleicher Raum,
-  gleiche `clientId`; der Rejoin läuft über „Verbindung erneuern“ im
-  Resume-Gate. Der Host wird per `peer-left` informiert und wartet auf den
-  neuen Join.
+  `gameId`** (kein `fresh`, kein neues Spiel) und muss den neuen Link erneut
+  teilen. Der Gast bleibt im Host-fehlt-Zustand: sein alter Peer/DataChannel
+  ist tot, er bekommt per `peer-left`/Timeout die Meldung „Gastgeber ist nicht
+  im Raum“ und nimmt den manuellen Link oder wartet auf den neuen Link (§6.5).
+  Gast-Reload → gleicher Raum, gleiche `clientId`; der Rejoin läuft über
+  „Verbindung erneuern“ im Resume-Gate. Der Host wird per `peer-left`
+  informiert und wartet auf den neuen Join.
 - **Sync-Regel:** Nur der WS-only-Reconnect unterdrückt `hello`/`sync`. Nach
   PC-`failed`, neuem PC oder Reload ist genau ein Merge-Sync gewollt
   (`mergeDocuments()` gleicht Offline-Divergenz aus).
@@ -307,13 +348,20 @@ WS schließt
 
 Folgende Fälle zeigen einen sichtbaren Fehler und den manuellen Pfad:
 
-- `SIGNAL_URL` leer
 - WS-Verbindung schlägt fehl (Timeout 5 s)
-- Worker antwortet mit `room-full` oder `400x`; `4001`/`4004`/`4005`/`4006`
-  sind terminal (kein Retry)
-- Gastgeber fehlt im Raum (`welcome.peerCount < 2`, Timeout)
+- Worker antwortet mit `4000`/`4001`/`4004`/`4005`/`4006` (alle terminal,
+  kein Retry). `4002` (ungültig/zu groß) und `4003` (Rate-Limit) sind **nicht**
+  terminal und führen nicht in den Fallback: der Client baut die Verbindung
+  neu auf
+- Gastgeber fehlt im Raum (`welcome.peerCount < 2`, Timeout); das deckt auch
+  den hostlosen alten Raum nach einem Host-Reload ab — der Gast nimmt den
+  manuellen Link oder wartet auf den neuen Link des Hosts (§6.4)
 - Worker nach 6 Reconnect-Versuchen nicht erreichbar
 - ungültige/abgelaufene Room-ID im Link
+
+Leeres `SIGNAL_URL` ist **kein** Fehler- und Fallback-Fall: es bedeutet den
+normalen manuellen Modus ohne Signaling (keine Fehlerzeile, keine
+Fallback-UI).
 
 UI:
 
@@ -351,7 +399,9 @@ Hinweise:
 - `worker/node_modules/` steht in `.gitignore` (dort stand bisher nur
   `.playwright-mcp/`). `node --test` findet `worker/*.test.js` und überspringt
   `node_modules` automatisch, die Root-Konvention „keine Dependencies“ bleibt
-  damit testseitig unberührt.
+  damit testseitig unberührt. `worker/.wrangler/` (lokaler Wrangler-State)
+  gehört ebenfalls ignoriert und nie committet; die `.gitignore`-Zeile selbst
+  ist Sache von S7 (S2 ändert `.gitignore` nicht).
 - `transport/ice-queue.js` bleibt ein eigenes Modul: reine Logik ohne DOM und
   ohne `RTCPeerConnection`, also ohne Browser testbar (gleiche Linie wie
   `signalling/codec.js`). Der Name meidet die Kollision mit der
@@ -374,6 +424,10 @@ Hinweise:
 | `play.html` | Fallback-Bereich, Room-Link-Feld, Host-fehlt-Hinweis |
 | `play.css` | Styles für den Signaling-Zustand |
 | `README.md` | Aktivierung, Deploy, lokale Entwicklung, Free-Tier-Hinweise; „100% lokal“ relativieren |
+| `worker/README.md` | optional, kurz: lokaler Worker-Start und Ausnahme zur Root-Dependency-Regel (S2/S7) |
+| `AGENTS.md` | Testzahl nach den neuen Suiten (S7) |
+| `.pi/skills/homeworlds-conventions/SKILL.md` | Modulkarte ergänzen — `signalling/codec.js` steht dort schon, neu sind nur `signalling/protocol.js`, `transport/signalling.js` und `worker/` — plus Ausnahme zur Root-Dependency-Regel (S7) |
+| `.gitignore` | `worker/.wrangler/` ergänzen (S7); `worker/node_modules/` steht dort schon |
 
 Root-`package.json` bleibt unverändert ohne Dependencies.
 
@@ -387,19 +441,27 @@ Root-`package.json` bleibt unverändert ohne Dependencies.
   - `room` gegen `^[A-Za-z0-9_-]{22,64}$`
   - `role` ∈ `{host, guest}`
   - `client` gegen `^[A-Za-z0-9_-]{8,64}$`
-- `Origin` gegen `env.ALLOWED_ORIGINS` prüfen. Fehlt `Origin` (Node-Testclient,
-  `file://`), nur mit `env.ALLOW_MISSING_ORIGIN === '1'` akzeptieren — nur
-  lokal/dev setzen.
+- `Origin` gegen `env.ALLOWED_ORIGINS` prüfen — **nur** für den
+  `/signal`-Upgrade. `GET /health` bleibt ohne Origin-Check offen, sonst
+  scheitert der Deploy-Check aus S7. Fehlt `Origin` (Node-Testclient), nur mit
+  `env.ALLOW_MISSING_ORIGIN === '1'` akzeptieren — nur lokal/dev setzen.
+  Ablehnung ist eine HTTP-Antwort `403` mit `origin not allowed`, **nicht**
+  Close `4000`: `4000` heißt ungültige Room-ID/Parameter und darf bei der
+  Origin-Probe nicht als scheinbarer Treffer durchgehen (§13).
 - DO: `env.ROOMS.idFromName(roomId)`
-- Keine Inhalte von SDP/Candidates oder der vollen Room-ID loggen
+- Keine Inhalte von SDP/Candidates, der vollen Room-ID oder der `clientId`
+  loggen
 
 ### 8.2 Durable Object
 
 - `ctx.acceptWebSocket(server, [clientId, role])`
 - Tags für Rolle und Client-ID
 - `webSocketMessage`:
-  - Größe prüfen
-  - Typ prüfen
+  - Größe und Form prüfen: ungültig oder zu groß → `error` `4002` + Close
+    `4002` (nicht terminal); unbekannte Typen werden **ohne** Close verworfen
+    (eine Klassifikation, §5)
+  - falsche Rolle / Protokollfehler → `error` `4005` + Close `4005`
+    (terminal)
   - Rate-Limit prüfen
   - an den anderen Socket weiterleiten
 - `webSocketClose` / `webSocketError`:
@@ -409,12 +471,16 @@ Root-`package.json` bleibt unverändert ohne Dependencies.
 - Neuer Socket mit bekannter `clientId`: alten Socket markieren, `bye` + Close
   `4006` senden, **dann** nur offene Sockets zählen. Der markierte Socket darf
   beim späteren Close kein `peer-left` auslösen.
-- `peer-joined` an Host senden, sobald Gast da ist
+- `peer-joined` an Host senden, sobald Gast da ist — mit `replaced:true`,
+  wenn dabei ein alter Socket derselben `clientId` markiert/geschlossen wurde
+  (Gast-Reload, Tab-Duplikat), sonst `replaced:false` (frischer Join)
 - max. 2 offene Sockets; dritter bekommt `room-full` + Close `4001`
-- TTL: `setAlarm(now + Number(env.ROOM_TTL_SECONDS ?? 7200) * 1000)` nur beim
-  **ersten** erfolgreichen Join (Default 7200 s = 2 h); Reconnect verlängert
-  nicht (`getAlarm()` vorher prüfen). Der Link ist damit ab Host-Join 2 h
-  gültig; bei spätem Teilen entsprechend kürzer.
+- TTL: `ctx.storage.setAlarm(now + Number(env.ROOM_TTL_SECONDS ?? 7200) *
+  1000)` nur beim **ersten** erfolgreichen Join (Default 7200 s = 2 h);
+  Reconnect verlängert nicht (`ctx.storage.getAlarm()` vorher prüfen). Der
+  Link ist damit ab Host-Join 2 h gültig; bei spätem Teilen entsprechend
+  kürzer. Eine geänderte `ROOM_TTL_SECONDS` wirkt erst nach Neustart von
+  `wrangler dev` und nur auf **neue** Räume.
 - Alarm feuert: `room-expired` (`4004`) an alle Sockets, dann Close. Nur
   Signaling endet; ein bestehender DataChannel darf weiterlaufen.
 - `webSocketClose` beantwortet den Close (`ws.close(code, reason)`) oder nutzt
@@ -454,10 +520,12 @@ Hinweis: Free-Plan kann nur SQLite-backed Durable Objects.
 
 Reine Funktionen, kein Netzwerk:
 
-- `isValidRoomId(value)` — `^[A-Za-z0-9_-]{22,64}$` plus 128-Bit-Check
+- `isValidRoomId(value)` — `^[A-Za-z0-9_-]{22,64}$` plus Dekodier-Check
+  „mindestens 16 Byte" (längere IDs sind erlaubt, also kein exakter
+  128-Bit-Vergleich)
 - `encodeSignal(message)` / `decodeSignal(text)`
 - `validateSignalMessage(message, { role })` — Envelope, volle `blob`-Form,
-  Candidate-Batches, keine Board-Typen
+  Candidate-Batches inkl. Pflicht-`ufrag`, keine Board-Typen
 - `createRoomId()` — 16 Byte aus `crypto.getRandomValues`, base64url
 
 ### 9.2 `transport/signalling.js`
@@ -484,12 +552,22 @@ Methoden:
   sondern Fehler melden und Puffer leeren. Während `reconnecting` werden
   `offer`/`answer`/`candidate` **verworfen**, weil sie zu einer
   PC-Generation gehören und nicht in die nächste laufen dürfen
-- `sendCandidates(candidates)` — batcht Candidates (z. B. alle 50 ms oder bei
+- `sendCandidates(candidates, ufrag)` — batcht Candidates (z. B. alle 50 ms oder bei
   `[]` sofort) zu einer `candidate`-Nachricht
 - `close()`
 - `isOpen()`
-- `generation()` — zählt jeden erfolgreichen `open` **und** jede
-  Renegotiation, damit die App veraltete Offers/Candidates verwerfen kann
+- `generation()` — zählt jeden erfolgreichen `open` **und** jede lokal
+  gestartete Renegotiation. Sie entwertet **nur veraltete Offers** (eine
+  Nachricht, die zu einer alten Generation gehört, wird verworfen); sie
+  taugt **nicht** als Filter für laufende Candidate-Batches, weil jeder
+  `open`/Reconnect mitzählt und damit auch frische Batches wegwerfen würde.
+  Candidate-Batches hängen an der SDP-Generation (`ufrag`, §9.3). „Lokal
+  gestartet“ heißt: die App ruft `beginRenegotiation()` auf, bevor sie
+  `renegotiate()` (Host) bzw. `acceptRenegotiation(blob)` (Gast) ausführt; der
+  Client erhöht dort die Generation, ohne auf den nächsten `open` zu warten
+- `beginRenegotiation()` — erhöht die Generation genau einmal pro
+  Renegotiation (Host und Gast), aufgerufen aus dem App-Wiring um
+  `renegotiate()`/`acceptRenegotiation()`, nicht vom Transport selbst
 - terminale Close-Codes `4000`/`4001`/`4004`/`4005`/`4006` beenden den
   Reconnect; `onStatus('failed')` mit `lastSignalError`
 
@@ -508,7 +586,7 @@ Verantwortung:
   - `createOffer`/`createAnswer` warten nicht auf `waitForIceGathering`
   - `onicecandidate` ruft `onCandidate` auf; die App batcht und sendet über
     `sendCandidates()`
-  - `addIceCandidates(candidates)` reiht ein, bis Remote-Description gesetzt
+  - `addIceCandidates(candidates, ufrag)` reiht ein, bis Remote-Description gesetzt
     ist; `[]` beendet die Sammlung
   - **`requireRelay` bleibt, nur ohne Blockade:** den Gathering-Report weiter
     mitschneiden (`waitForIceGathering(pc, { requireRelay })` parallel starten,
@@ -524,7 +602,11 @@ Verantwortung:
   - neuer `acceptRenegotiation(blob)`-Pfad für den Gast: `setRemoteDescription`
     + `createAnswer` auf demselben PC
 - `transport/ice-queue.js` leert sich bei Renegotiation/neuer PC; Candidates
-  einer alten SDP-Generation dürfen nicht in die neue laufen.
+  einer alten SDP-Generation dürfen nicht in die neue laufen. Die Queue merkt
+  sich den `ufrag` der aktuellen Remote-Description: ein Batch mit altem
+  `ufrag` wird verworfen, ein Batch mit aktuellem `ufrag` angenommen. Diese
+  `ufrag`/Queue-Generation filtert die Batches — **nicht** `generation()` aus
+  §9.2 (die zählt auch `open` und würde frische Batches verwerfen).
 - bei `trickle: false`: bestehender Code unverändert
 - Diagnose bleibt kompatibel (Feld `gathering` ist additiv)
 
@@ -562,8 +644,9 @@ Mit Signaling:
 - Feld mit kurzem Link
 - „Kopieren“
 - Hinweis: „Der Link ist 2 Stunden gültig.“
-- `room`-Parameter nach dem Join entfernen, andere Query-Parameter behalten;
-  Fallback-Link ohne `room` erzeugen (URL-Helfer aus §6.2; `baseUrl()` enthält
+- `room`-Parameter **unmittelbar nach der Übernahme in den Tab-State und vor
+  dem Join** entfernen, andere Query-Parameter behalten; Fallback-Link ohne
+  `room` erzeugen (URL-Helfer aus §6.2; `baseUrl()` enthält
   `location.search` und gäbe `?room` sonst weiter)
 - aufklappbar: „Manueller Link als Fallback“
 
@@ -585,9 +668,16 @@ Ohne Signaling:
 - unverändert
 - Same-Browser-Tabs verbinden weiterhin ohne Worker; erkennt die App vor dem
   WS-Connect bereits einen BC-Peer, wird kein Signaling gestartet
+- `createPeerRegistry({ self, limit: 2 })` bleibt **unverändert**: kein
+  `clientId`-Key, kein zusätzlicher Slot, `hello.by`/`PEER_ID` unberührt. Die
+  Signalisierungs-Zuordnung (alter Signalisierungs-Peer → `clientId`, §6.4)
+  lebt in einer eigenen Map daneben; würde der Host die bestehende Registry
+  auf `clientId` schlüsseln, wäre der Gast der dritte Eintrag und würde
+  abgewiesen
 - Der BC meldet `available` synchron, lange bevor ein Peer registriert ist.
-  Der Check lautet deshalb `peers.size() > 1` (die Registry enthält `self`,
-  `transport/peers.js:8`) unmittelbar vor dem WS-Connect, nicht „BC
+  Der Check lautet deshalb `peers.size() > 1` (die Registry enthält `self`:
+  `createPeerRegistry()` fügt ihn in `peers` ein, `transport/peers.js:9`)
+  unmittelbar vor dem WS-Connect, nicht „BC
   verfügbar“. Das Rest-Race (Tab joint vor dem `hello`) ist akzeptiert und
   endet in der `4006`-Meldung.
 - Resume-Gate schließt sich automatisch, wenn BroadcastChannel verbindet
@@ -601,6 +691,7 @@ Ohne Signaling:
 - Rate-Limit pro Socket.
 - Keine Persistenz von SDP/Candidates.
 - Keine Logs mit SDP, Candidates, TURN-Credentials oder Board-Daten.
+  `clientId` wird ebenfalls nie geloggt (nur Tags/Registry).
 - Cloudflare sieht beim Signaling IPs, SDP und Candidates; nicht die Spielzüge.
 - Kein Schutz gegen jemanden, der den Link kennt. Das ist mehr als Denial:
   wer zuerst mit `role=host` joint, wird für den Gast der Offerer, sieht dessen
@@ -661,29 +752,38 @@ Hibernation:
   - falsche Rollen
   - zu große Nachrichten
   - Envelope: `offer`/`answer` nur mit vollem `blob`
-  - Candidate-Batches inkl. leerem Array
+  - Candidate-Batches inkl. leerem Array und Pflicht-`ufrag` (fehlt er →
+    ungültig)
 - `transport/ice-queue.test.js`
   - Candidate vor Remote-Description
   - Reihenfolge
   - Ende-Marker (`[]`)
   - doppelte Candidates
   - Queue leeren bei Renegotiation/alte ufrag
+  - Batch mit altem `ufrag` wird verworfen, Batch mit aktuellem `ufrag`
+    angenommen (Batch-Filter hängt an der `ufrag`-Generation, nicht an
+    `generation()`)
 - `transport/signalling.test.js`
   - Fake-WebSocket
   - Queue vor `open`
   - Puffer-Cap (33. Nachricht → Fehler, kein stilles Verwerfen des Offers)
   - `offer`/`candidate` während `reconnecting` werden verworfen
-  - `generation()` zählt pro `open` und Renegotiation
+  - `generation()` zählt pro `open` und pro `beginRenegotiation()`; sie
+    entwertet nur Offers (kein Candidate-Batch-Filter)
   - Backoff
-  - Close/Fehler; terminale Codes `4000/4001/4004/4005/4006` ohne Retry
+  - Close/Fehler; terminale Codes `4000/4001/4004/4005/4006` ohne Retry;
+    `4002` und `4003` schließen, sind aber nicht terminal (Reconnect läuft
+    weiter)
 - `worker/room-protocol.test.js`
   - max. 2 Peers
   - Rollen
   - Ziel-Socket
   - Fehlercodes
   - gleiche `clientId` ersetzt Altsocket statt `room-full`; `4006`, kein
-    falsches `peer-left`
-  - Rate-Limit: 61. Nachricht in 10 s → `4003`; Candidate-Batch = 1
+    falsches `peer-left`; `peer-joined.replaced` ist `true` beim Ersatz,
+    `false` beim frischen Join
+  - Rate-Limit: 61. Nachricht in 10 s → `4003` (nicht terminal);
+    Candidate-Batch = 1
   - `room-expired` schließt beide Sockets
 - `transport/webrtc.test.js`
   - Trickle-Option ändert den manuellen Pfad nicht
@@ -701,27 +801,37 @@ Hibernation:
 - zwei Node-Clients mit globalem `WebSocket` (Node 26 vorhanden)
 - Offer/Answer/Candidates relayen
 - dritter Client bekommt `room-full`
-- gleiche `clientId` → `4006`, kein `peer-left` an den neuen Socket
-- `Origin`-Check: erlaubt/abgelehnt; fehlender Header nur mit
-  `ALLOW_MISSING_ORIGIN=1`
+- gleiche `clientId` → `4006`, kein `peer-left` an den neuen Socket;
+  `peer-joined` an den Host trägt `replaced:true`, beim ersten Join `false`
+- ungültige Nachricht (kein JSON bzw. > 64 KB) → `error` `4002` + Close
+  `4002`; danach verbindet derselbe `clientId` erneut auf denselben Raum
+- falsche Rolle (`offer` vom Gast) → `error` `4005` + Close `4005` (terminal)
+- unbekannter `type` → keine Antwort, kein Close; danach relayt ein gültiges
+  `offer` weiter (Abgrenzung zu `4002`)
+- `Origin`-Check: erlaubt/abgelehnt; Ablehnung ist HTTP `403` mit
+  `origin not allowed` (nicht Close `4000`); fehlender Header nur mit
+  `ALLOW_MISSING_ORIGIN=1`; `GET /health` antwortet ohne `Origin` mit `200`
 
 ### Browser-Smoke
 
 | Fall | Erwartung |
 | --- | --- |
-| `SIGNAL_URL` leer | bisheriger manueller Flow |
+| `SIGNAL_URL` leer | bisheriger manueller Flow, keine Fehlerzeile und keine Fallback-UI |
 | Signaling, zwei isolierte Chrome-Kontexte | kurzer Link, automatische Verbindung, Status „· direkt“ |
 | Worker nicht erreichbar | Fehler sichtbar, manueller Fallback funktioniert |
 | Gast-Reload | Rejoin im gleichen Raum, genau ein Merge-Sync, kein `reject` |
 | Host-Reload | Resume-Gate, neuer Raum; alter Raum bis TTL ohne Host |
+| Host-Reload (Gast-Sicht) | Gast im Host-fehlt-Zustand: Timeout + manueller Fallback bzw. neuer Link des Hosts |
 | Gast-Link, Host fehlt | „Gastgeber ist nicht im Raum“, Timeout + Fallback |
 | Tab-Duplikat | `4006` sichtbar, kein Reconnect-Pingpong |
 | Raum abgelaufen | terminaler Fehler, manueller Link |
-| `?room` nach Join | URL ohne `room`, Fallback-Link ohne Room-ID |
+| `?room` nach Übernahme | URL ohne `room` schon vor dem Join, Fallback-Link ohne Room-ID |
 | Zwei Tabs gleicher Kontext | BroadcastChannel verbindet ohne Worker |
 | Reconnect nach WS-Abbruch | Status „wird wiederhergestellt“, danach verbunden, kein doppelter Sync (WS-only) |
 | PC `failed`/Reload | neuer PC + DataChannel, genau ein Merge-Sync |
 | Diagnose kopieren | JSON ohne SDP-/TURN-Credentials, Room-ID nur als Hash |
+| Worker-Logs | lokale `wrangler dev`-Ausgabe: erst **positiver** Marker (mindestens eine `GET /signal`-Zeile im Log, sonst ist der Grep leer und beweist nichts), dann `grep -E 'sdp\|ice-ufrag\|clientId'` ohne Treffer — keine SDP-/Candidate-Inhalte, keine TURN-Credentials, keine `clientId` |
+| `wrangler tail` | nur Metadaten (Pfad, Status, Close-Code), keine Payloads |
 
 ## 14. Umsetzungsphasen
 
@@ -754,6 +864,8 @@ Hibernation:
 
 - [ ] `transport/signalling.js`
 - [ ] Fake-WS-Tests
+- [ ] Puffer-Cap (33. Nachricht → Fehler) und `generation()` inkl.
+      Renegotiation (`beginRenegotiation()` zählt mit)
 - [ ] Backoff/Ping (Ping optional/nicht in v1)
 - [ ] `npm test` grün
 
@@ -771,10 +883,12 @@ Hibernation:
 
 - [ ] WS-only-Reconnect: gleicher Transport/PC, kein zweites `hello`/`sync`
 - [ ] PC `failed`/Reload: neuer PC + DataChannel, genau ein Merge-Sync
-- [ ] `clientId`/`roomId` in `sessionStorage`; `4006` terminal
+- [ ] `clientId` in `sessionStorage`, Room-State Gast `{roomId, role, gameId}`
+      / Host `{role, gameId}` (keine `roomId`); `4006` terminal
 - [ ] DO: ersetzten Socket markieren, falsches `peer-left` unterdrücken
-- [ ] Peer-Registry-Race beim Reload (alten Peer vor neuem Offer räumen)
-- [ ] Puffer-Cap und `generation()` inkl. Renegotiation
+- [ ] Peer-Registry-Race beim Reload (alten Peer vor neuem Offer räumen,
+      separate Signalisierungs-Map statt `clientId`-Key in
+      `createPeerRegistry()`)
 - [ ] Test: Reload-Race, Tab-Duplikat, terminale Codes
 - [ ] Browser-Smoke (DevTools → Network → Offline, oder `wrangler dev` stoppen — gleichwertig, Tab duplizieren)
 
@@ -803,8 +917,10 @@ Hibernation:
   rein (gleiche `clientId` ersetzt den Altsocket, `4006`)
 - Tab-Duplikat: `4006` sichtbar, kein Reconnect-Pingpong
 - Gast-Link ohne Host: Timeout + Fallback
-- `?room` nach Join nicht mehr in der URL; manueller Link ohne Room-ID
-- `4001`/`4004`/`4005`/`4006` beenden den Reconnect
+- `?room` direkt nach der Übernahme in den Tab-State (vor dem Join) nicht mehr
+  in der URL; manueller Link ohne Room-ID
+- terminale Codes `4000`/`4001`/`4004`/`4005`/`4006` beenden den Reconnect
+  und löschen den Room-State; `4002` und `4003` nicht
 - Raum läuft 2 h nach dem ersten Join ab
 - WS-only-Reconnect: kein zweites `hello`/`sync`
 - PC `failed`/Reload: genau ein Merge-Sync, danach keine Duplikate
@@ -822,7 +938,7 @@ Hibernation:
 | Doppelter Sync nach Reconnect | WS-only: gleicher Transport/PC, kein Sync; PC neu/Reload: genau ein Merge-Sync |
 | Reload blockiert eigenen Raum | `clientId` in `sessionStorage` ersetzt den Altsocket; `4006` terminal |
 | Tab-Duplikat erbt `clientId` | `4006` terminal, kein Auto-Reconnect; Hinweis anzeigen |
-| Peer-Registry-Race beim Reload | alten Peer vor neuem Offer räumen / Registry auf `clientId` |
+| Peer-Registry-Race beim Reload | alten Peer vor neuem Offer räumen; Zuordnung über separate Signalisierungs-Map (§6.4), `createPeerRegistry()` (Limit 2, `self`) bleibt unverändert |
 | Toter Room-Link ohne Host | `welcome.peerCount` + Timeout + manueller Fallback |
 | Room-ID im manuellen Link | `baseUrl()` nur um `room` bereinigen, `?room` nach Join entfernen |
 | Rate-Limit vs. Trickle | Candidate-Batches, 60/10 s; Batch = 1 |
@@ -851,7 +967,9 @@ Session.
   **S4** Signaling-Client → **S5** App-Integration → **S6** Reconnect →
   **S7** Doku/Deploy.
 - S1/S2 laufen ohne `app.js`-Kontext, S3 nur mit `transport/webrtc.js`, S5/S6
-  sind die invasiven Phasen und bekommen je eine eigene Session.
+  sind die invasiven Phasen und bekommen je eine eigene Session. S3 ist
+  ebenfalls invasiv (`transport/webrtc.js`), aber additiv neben dem manuellen
+  Pfad.
 - Jede Session endet mit grünem `npm test` und einem Commit
   `feat(signal): phase N <kurz>`. Rote Tests = Phase nicht fertig, nicht
   weiterziehen.
