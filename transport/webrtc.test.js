@@ -32,6 +32,19 @@ test('accepting an answer without an offer fails', async () => {
   await assert.rejects(() => transport.acceptAnswer({ sdp: {} }), /Angebot/);
 });
 
+test('an answer from a different game is rejected before it can merge two boards', async () => {
+  const transport = createWebRtcTransport({ role: 'host', gameId: 'game-a' });
+  await assert.rejects(
+    () => transport.acceptAnswer({ role: 'guest', gameId: 'game-b', sdp: {} }),
+    /anderen Partie/,
+  );
+  // Same game id reaches the normal "no offer" path, so the check is scoped.
+  await assert.rejects(
+    () => transport.acceptAnswer({ role: 'guest', gameId: 'game-a', sdp: {} }),
+    /Angebot/,
+  );
+});
+
 test('an invalid invite is rejected', async () => {
   const transport = createWebRtcTransport({ role: 'guest' });
   await assert.rejects(() => transport.createAnswer(null), /Ungültig|WebRTC/);
@@ -220,4 +233,21 @@ test('with TURN configured, gathering waits for a relay candidate', async () => 
   const relay = await waitForIceGathering(withRelay, { requireRelay: true, quietMs: 50, timeoutMs: 5000 });
   assert.equal(relay.reason, 'idle');
   assert.equal(relay.hasRelay, true);
+});
+
+test('an unreachable TURN server does not stall a working STUN invite', async () => {
+  const srflxOnly = fakePeerConnection({
+    sdp: 'a=candidate:2 1 udp 2 203.0.113.5 6000 typ srflx raddr 10.0.0.1 rport 5000\r\n',
+  });
+  const started = Date.now();
+  const gathering = await waitForIceGathering(srflxOnly, {
+    requireRelay: true,
+    quietMs: 30,
+    relayGraceMs: 60,
+    timeoutMs: 5000,
+  });
+  assert.equal(gathering.reason, 'relay-grace');
+  assert.equal(gathering.hasRelay, false);
+  assert.equal(gathering.hasReflexive, true);
+  assert.ok(Date.now() - started < 2000, 'must use the relay grace period, not the hard timeout');
 });

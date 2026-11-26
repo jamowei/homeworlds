@@ -236,10 +236,20 @@ export function summariseConnectionStats(report) {
 // `localDescription.toJSON()` is lost, because this transport does not trickle.
 const GATHER_TIMEOUT_MS = 10000;
 const GATHER_QUIET_MS = 800;
+// With a TURN relay configured we wait for a relay candidate, but not forever:
+// an unreachable TURN server must not turn every invite into a 10 s wait when
+// a working srflx candidate is already there. After this grace period the
+// gathering finishes with what it has and the log says the relay is missing.
+const GATHER_RELAY_GRACE_MS = 4000;
 
 export function waitForIceGathering(
   pc,
-  { timeoutMs = GATHER_TIMEOUT_MS, quietMs = GATHER_QUIET_MS, requireRelay = false } = {},
+  {
+    timeoutMs = GATHER_TIMEOUT_MS,
+    quietMs = GATHER_QUIET_MS,
+    requireRelay = false,
+    relayGraceMs = GATHER_RELAY_GRACE_MS,
+  } = {},
 ) {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -269,11 +279,15 @@ export function waitForIceGathering(
       // With a TURN relay configured, wait for a relay candidate before the
       // quiet period can end the gathering: a direct/STUN candidate alone is
       // not enough on a symmetric NAT, and a relay allocation may take longer
-      // than the STUN round-trip.
-      const usable = requireRelay ? summary.hasRelay : summary.hasReflexive;
+      // than the STUN round-trip. After `relayGraceMs` a reflexive candidate is
+      // accepted as well, so a broken TURN server cannot stall the invite.
+      const relayGraceOver = !requireRelay || elapsed >= relayGraceMs;
+      const usable = summary.hasRelay || (relayGraceOver && summary.hasReflexive);
       if (pc.iceGatheringState === 'complete') return finish('complete');
       if (elapsed >= timeoutMs) return finish('timeout');
-      if (usable && Date.now() - lastCandidateAt >= quietMs) return finish('idle');
+      if (usable && Date.now() - lastCandidateAt >= quietMs) {
+        return finish(requireRelay && !summary.hasRelay ? 'relay-grace' : 'idle');
+      }
       timer = setTimeout(poll, 100);
     };
     poll();
@@ -485,6 +499,16 @@ export function createWebRtcTransport(options = {}) {
   }
 
   async function acceptAnswer(blob) {
+    if (!blob || !blob.sdp) throw new Error('Ungültige Antwort.');
+    if (blob.role && blob.role !== 'guest') {
+      throw new Error('Das ist eine Einladung, keine Antwort. Bitte den Antwort-Link deines Gegenübers einfügen.');
+    }
+    if (blob.gameId && options.gameId && blob.gameId !== options.gameId) {
+      throw new Error(
+        'Diese Antwort gehört zu einer anderen Partie. Erstelle über „Verbindung erneuern“ ' +
+          'eine neue Einladung und füge die passende Antwort ein.',
+      );
+    }
     if (!pc) throw new Error('Kein Angebot vorhanden.');
     if (answered) {
       if (pc.connectionState === 'connected') throw new Error('Es sind bereits zwei Spieler verbunden.');
@@ -492,10 +516,6 @@ export function createWebRtcTransport(options = {}) {
         'Diese Antwort wurde bereits übernommen, aber die Verbindung ist fehlgeschlagen. ' +
           'Klicke „Verbindung erneuern“, um eine neue Einladung zu erzeugen.',
       );
-    }
-    if (!blob || !blob.sdp) throw new Error('Ungültige Antwort.');
-    if (blob.role && blob.role !== 'guest') {
-      throw new Error('Das ist eine Einladung, keine Antwort. Bitte den Antwort-Link deines Gegenübers einfügen.');
     }
     logInfo('Übernehme Antwort …', { remoteCandidates: candidateSummary(blob?.sdp?.sdp) });
     await pc.setRemoteDescription(blob.sdp);
