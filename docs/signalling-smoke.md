@@ -78,9 +78,9 @@ Format:
 ## S7 — Abnahme
 
 - [S7] Gesamtlauf — `npm test 2>&1 | grep -E '^ℹ (tests|pass|fail)'` — `tests 244` / `pass 244` / `fail 0` (unverändert zu S6; S7 hat keine neuen Tests)
-- [S7] Neue Pfade einzeln — `node --test worker/room-protocol.test.js` — `tests 17` / `pass 17` / `fail 0` (enthält den `room-expired`-Fall für das 2-h-TTL)
+- [S7] Worker-Protokoll (Re-Run, keine neuen Pfade) — `node --test worker/room-protocol.test.js` — `tests 17` / `pass 17` / `fail 0` (enthält den `room-expired`-Fall für das 2-h-TTL)
 - [S7] Root ohne Dependencies — `grep -nE '"(dev)?[dD]ependencies"' package.json` — kein Treffer; `wrangler` steht nur in `worker/package.json`
 - [S7] TTL-Default — `grep -n 'ROOM_TTL_SECONDS' worker/wrangler.toml` — `21:ROOM_TTL_SECONDS = "7200"` (Default, keine Session-Messung)
 - [S7] Lokaler Wrangler-State ignoriert — `git check-ignore -v worker/.wrangler/tmp/x` — `.gitignore:3:worker/.wrangler/`
-- [S7] §15 lokal belegbar — `npm test` + Verweise auf S1–S6-Zeilen — manueller Flow/Worker aus/BroadcastChannel/`?room`/Gast-Link ohne Host → S5; Host-/Gast-Reload/Room-State/terminale Codes/`4006`/kein zweites `hello`/Rate-Limit → S6; Origin/keine SDP-Logs/dritter Peer → S2; Latenz-Ziel und `wrangler tail` bleiben offen (kein Deploy)
-- [S7] Vor-Commit-Gate `signal.config.js` — `grep -nE "^export const SIGNAL_URL = '';" signal.config.js` + `! grep -nE "wss?://" signal.config.js` — leer + kein Scheme-Literal (Kommentare ohne `ws://`/`wss://`, Dev-Adresse steht in `README.md`/`worker/README.md`)
+- [S7] §15 lokal belegbar — `npm test` + Verweise auf S1–S6-Zeilen — manueller Flow/Worker aus/BroadcastChannel/`?room`/Gast-Link ohne Host → S5; Host-/Gast-Reload/terminale Codes `4004`/`4006`/kein zweites `hello` → S6; Rate-Limit `4003` → S1/S2; Origin/keine SDP-Logs/dritter Peer/`4001` → S2; Latenz-Ziel und `wrangler tail` bleiben offen (kein Deploy)
+- [S7] Vor-Commit-Gate `signal.config.js` — `grep -nE "^export const SIGNAL_URL = '';" signal.config.js` + `! grep -nE "wss?://" signal.config.js` — `15:export const SIGNAL_URL = '';` + kein Scheme-Literal (Kommentare ohne `ws://`/`wss://`, Dev-Adresse steht in `README.md`/`worker/README.md`)

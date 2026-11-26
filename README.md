@@ -52,16 +52,16 @@ zwei getrennte Browser ohne Copy-Paste.
      Sockets öffnen).
 2. Worker starten bzw. deployen:
 
-```sh
-cd worker
-npm install
-npx wrangler dev      # http://localhost:8787, /health und /signal
-npx wrangler deploy   # braucht `wrangler login` oder CLOUDFLARE_API_TOKEN
-```
+   ```sh
+   cd worker
+   npm install
+   npx wrangler dev      # http://localhost:8787, /health und /signal
+   npx wrangler deploy   # braucht `wrangler login` oder CLOUDFLARE_API_TOKEN
+   ```
 
 `GET /health` liefert `{"ok":true}` und ist der Deploy-Check.
 
-1. `ALLOWED_ORIGINS` in `worker/wrangler.toml` muss die Herkunft der Seite
+3. `ALLOWED_ORIGINS` in `worker/wrangler.toml` muss die Herkunft der Seite
    enthalten, die das Brett ausliefert (kommagetrennt, gilt nur für den
    `/signal`-Upgrade; `/health` bleibt ohne Origin-Check offen).
    `ALLOW_MISSING_ORIGIN` nur lokal für Node-Testclients auf `"1"` setzen.
