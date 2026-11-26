@@ -379,6 +379,11 @@ Dependency-Ausnahme), `.gitignore` (`worker/.wrangler/`), Plan-Checkboxen.
   `signalling/codec.js` nicht doppelt eintragen.
 - `.gitignore`: `worker/.wrangler/` (lokaler Wrangler-State) nachtragen.
 - `wrangler deploy`, `GET /health`, `wrangler tail` zeigt nur Metadaten.
+- `ALLOWED_ORIGINS` matcht den `Origin`-Header **exakt**, und ein Origin trägt
+  keinen Pfad: eine Seite unter `https://<user>.github.io/homeworlds/play.html`
+  sendet `https://<user>.github.io`. Ein Eintrag mit Pfad wird nie passen
+  (Gegenprobe: `curl --http1.1` mit `Upgrade: websocket` und beiden Origins —
+  `403` vs. `101`).
 - TTL als `ROOM_TTL_SECONDS` in `worker/wrangler.toml`, Default 7200, plus
   Unit-Test `room-expired` — nicht als Session-Messung.
 - Das Latenz-Ziel aus §15 („unter 3 Sekunden“) ist **nicht in der Session
@@ -419,8 +424,10 @@ zweite nicht — beide Formen sind damit rot statt scheinbar grün.
 
 ## Offene Punkte vor S2/S7
 
-- Cloudflare-Account und `workers.dev`-Subdomain vorhanden?
-- `ALLOWED_ORIGINS`: nur `http://localhost:8000` oder schon eine echte URL?
+- Cloudflare-Account und `workers.dev`-Subdomain vorhanden? **Ja**, Deploy läuft
+  unter `homeworlds-signal.jamowei.workers.dev`.
+- `ALLOWED_ORIGINS`: `http://localhost:8000`, `http://127.0.0.1:8000` und
+  `https://jamowei.github.io` (ohne Pfad, siehe S7).
 - `SIGNAL_URL` im Repo leer lassen (Default) — Deploy-URL nicht committen.
 - Ohne Cloudflare-Account endet S7 nach der Doku — Deploy bleibt offen und
   wird nicht abgehakt.

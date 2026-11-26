@@ -881,24 +881,29 @@ Hibernation:
 
 ### Phase 6 — Reconnect
 
-- [ ] WS-only-Reconnect: gleicher Transport/PC, kein zweites `hello`/`sync`
-- [ ] PC `failed`/Reload: neuer PC + DataChannel, genau ein Merge-Sync
-- [ ] `clientId` in `sessionStorage`, Room-State Gast `{roomId, role, gameId}`
+- [x] WS-only-Reconnect: gleicher Transport/PC, kein zweites `hello`/`sync`
+- [x] PC `failed`/Reload: neuer PC + DataChannel, genau ein Merge-Sync
+- [x] `clientId` in `sessionStorage`, Room-State Gast `{roomId, role, gameId}`
       / Host `{role, gameId}` (keine `roomId`); `4006` terminal
-- [ ] DO: ersetzten Socket markieren, falsches `peer-left` unterdrücken
-- [ ] Peer-Registry-Race beim Reload (alten Peer vor neuem Offer räumen,
+- [x] DO: ersetzten Socket markieren, falsches `peer-left` unterdrücken
+- [x] Peer-Registry-Race beim Reload (alten Peer vor neuem Offer räumen,
       separate Signalisierungs-Map statt `clientId`-Key in
       `createPeerRegistry()`)
-- [ ] Test: Reload-Race, Tab-Duplikat, terminale Codes
-- [ ] Browser-Smoke (DevTools → Network → Offline, oder `wrangler dev` stoppen — gleichwertig, Tab duplizieren)
+- [x] Test: Reload-Race, Tab-Duplikat, terminale Codes
+- [x] Browser-Smoke (DevTools → Network → Offline, oder `wrangler dev` stoppen — gleichwertig, Tab duplizieren)
 
 ### Phase 7 — Doku und Deployment
 
 - [x] README-Abschnitt inkl. „100% lokal“ relativieren und Worker-Ausnahme
-- [ ] `wrangler deploy`
+- [x] `wrangler deploy` (`https://homeworlds-signal.<subdomain>.workers.dev`,
+      `GET /health` → `{"ok":true,...}`; Nachweis in
+      `docs/signalling-smoke.md` S7)
 - [x] `ALLOWED_ORIGINS` dokumentieren
 - [x] Free-Tier-Hinweise
-- [ ] Abschluss-Smoke
+- [x] Abschluss-Smoke (zwei isolierte Kontexte ohne Copy-Paste gegen den Deploy,
+      Board-Sync, Gast-Reload, Fallback bei totem Worker, manueller Flow;
+      `wrangler tail` und das Latenzziel aus §15 bleiben offen — kein
+      CF-Credential in der Session)
 
 ## 15. Abnahmekriterien
 
