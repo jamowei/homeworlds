@@ -4,31 +4,19 @@
   "features": {
     "ghcr.io/devcontainers/features/python:1": {},
     "ghcr.io/devcontainers/features/node:2": { "version": "26" },
-    "ghcr.io/nolanjx/devcontainer-features/mattpocock-skills:1": {},
-    "ghcr.io/devcontainer-community/devcontainer-features/opencode.ai:1": {},
+    "ghcr.io/devcontainers-extra/features/micro:1": {}
   },
-  "customizations": {
-    "vscode": {
-      "settings": {},
-      "extensions": []
-    },
-    "codium": {
-      "settings": {},
-	  "extensions": [],
-	},
+  "workspaceMount": "type=bind,source=${localWorkspaceFolder},target=/workspaces/${localWorkspaceFolderBasename},Z",
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "containerEnv": {
+    "OPENROUTER_API_KEY": "${localEnv:OPENROUTER_API_KEY}",
+    "EDITOR": "micro",
+    "VISUAL": "micro"
   },
-  "initializeCommand": "mkdir -p \"${localEnv:HOME}/.config/opencode\" && touch \"${localEnv:HOME}/.gitconfig\"",
-  "postStartCommand": "test -x /opt/google/chrome/chrome || npx --yes playwright install chrome --with-deps",
+  "postCreateCommand": "bash .devcontainer/scripts/pi-setup.sh",
+  "postStartCommand": "test -x /opt/google/chrome/chrome || npx -y playwright install chrome",
   "mounts": [
-    {
-      "source": "${localEnv:HOME}/.config/opencode",
-	  "target": "/home/vscode/.config/opencode",
-      "type": "bind"
-    },
-    {
-      "source": "${localEnv:HOME}/.gitconfig",
-	  "target": "/home/vscode/.gitconfig",
-      "type": "bind"
-    },
+    "source=${localEnv:HOME}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,readonly,z",
+    "source=${localEnv:HOME}/.pi/agent,target=/home/vscode/.pi/agent,type=bind,z"
   ]
 }
