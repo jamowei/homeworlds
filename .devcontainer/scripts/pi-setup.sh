@@ -28,6 +28,7 @@ PI_EXTENSIONS=(
   "modern-web-guidance"
   "pi-lens"
   "cc-safety-net"
+  "pi-subagents"
   "@juicesharp/rpiv-ask-user-question"
   "@juicesharp/rpiv-todo"
   "pi-starline"
