@@ -8,6 +8,8 @@ description: "Projektkonventionen des Homeworlds-Boards - statisches Vanilla-JS 
 ## Stack
 - Reines HTML, CSS, JavaScript. **Kein** Bundler, kein TypeScript, kein Framework.
 - `package.json` bleibt ohne `dependencies` / `devDependencies`.
+  Ausnahme: `worker/` ist eine separate Deploy-Einheit mit `wrangler` als
+  Dev-Dependency in `worker/package.json`; das Root-`package.json` bleibt leer.
 - ES-Module mit expliziten `.js`-Endungen.
 - Kein Build-Schritt: was im Repo liegt, läuft direkt im Browser.
 
@@ -24,6 +26,9 @@ description: "Projektkonventionen des Homeworlds-Boards - statisches Vanilla-JS 
 | `transport/peers.js` | Peer-Registry |
 | `transport/webrtc.js` | WebRTC, ICE/STUN/TURN |
 | `signalling/codec.js` | Einladungs-/Antwort-Links |
+| `signalling/protocol.js` | Signalisierungs-Envelope, Room-ID, `validateSignalMessage` (rein) |
+| `transport/signalling.js` | WebSocket-Signalisierungsclient, Reconnect/Backoff |
+| `worker/` | Cloudflare-Worker + Durable Object (eigene Deploy-Einheit) |
 | `app/status.js` | reine Status-Aggregation und Status-Text (testbar) |
 | `app/roles.js` | Rolle je Spiel und Tab (host/guest) über Storage |
 | `app/ui.js` | Panels, Gates, Handshake-DOM, Spinner, Fehlerzeilen |

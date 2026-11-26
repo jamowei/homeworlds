@@ -894,10 +894,10 @@ Hibernation:
 
 ### Phase 7 — Doku und Deployment
 
-- [ ] README-Abschnitt inkl. „100% lokal“ relativieren und Worker-Ausnahme
+- [x] README-Abschnitt inkl. „100% lokal“ relativieren und Worker-Ausnahme
 - [ ] `wrangler deploy`
-- [ ] `ALLOWED_ORIGINS` dokumentieren
-- [ ] Free-Tier-Hinweise
+- [x] `ALLOWED_ORIGINS` dokumentieren
+- [x] Free-Tier-Hinweise
 - [ ] Abschluss-Smoke
 
 ## 15. Abnahmekriterien

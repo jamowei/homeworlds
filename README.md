@@ -9,8 +9,10 @@ Browser gemeinsam spielen können.
 - `play.html` – das interaktive, gemeinsame Spielbrett (lokal, oder
   Peer-to-Peer zwischen zwei Browsern per WebRTC)
 
-Alles ist statisch und 100% lokal: reines HTML, CSS und JavaScript, ohne Build-Schritt und ohne
-Laufzeit-Abhängigkeiten.
+Alles ist statisch: reines HTML, CSS und JavaScript, ohne Build-Schritt und
+ohne Laufzeit-Abhängigkeiten. Das Spielbrett läuft standardmäßig 100 % lokal
+(manueller Link oder BroadcastChannel im selben Browser); optional kommt ein
+separater Signalisierungs-Worker für kurze Raum-Links hinzu (siehe unten).
 
 ## Starten
 
@@ -36,6 +38,50 @@ In der Bank wird nicht eingerastet.
 ```sh
 npm test
 ```
+
+## Optional: Signalisierung (kurze Raum-Links)
+
+Ohne Signalisierung verbinden sich zwei Browser per manuellem Einladungs-/
+Antwort-Link oder per BroadcastChannel im selben Browser. Optional gibt es
+kurze `?room=`-Links über einen kleinen Cloudflare-Worker; dann verbinden sich
+zwei getrennte Browser ohne Copy-Paste.
+
+1. In `signal.config.js` die Worker-Adresse eintragen:
+   - lokal: `export const SIGNAL_URL = 'ws://localhost:8787/signal';`
+   - nach dem Deploy die `wss://`-Adresse (eine HTTPS-Seite darf nur sichere
+     Sockets öffnen).
+2. Worker starten bzw. deployen:
+
+```sh
+cd worker
+npm install
+npx wrangler dev      # http://localhost:8787, /health und /signal
+npx wrangler deploy   # braucht `wrangler login` oder CLOUDFLARE_API_TOKEN
+```
+
+`GET /health` liefert `{"ok":true}` und ist der Deploy-Check.
+
+1. `ALLOWED_ORIGINS` in `worker/wrangler.toml` muss die Herkunft der Seite
+   enthalten, die das Brett ausliefert (kommagetrennt, gilt nur für den
+   `/signal`-Upgrade; `/health` bleibt ohne Origin-Check offen).
+   `ALLOW_MISSING_ORIGIN` nur lokal für Node-Testclients auf `"1"` setzen.
+
+Bleibt `SIGNAL_URL` leer, verhält sich die App exakt wie bisher: manueller
+Link, kein Netzwerk zum Worker. Ein Worker-Ausfall ist eingeplant — dann
+erscheint eine Fehlerzeile und „Manuellen Link verwenden“ bleibt verfügbar.
+Ein Raum läuft 2 h nach dem ersten Join ab (`ROOM_TTL_SECONDS` in
+`worker/wrangler.toml`).
+
+`worker/` ist die einzige Ausnahme zur Regel „keine Abhängigkeiten“: die
+Deploy-Einheit hat `wrangler` als Dev-Dependency in `worker/package.json`. Das
+Root-`package.json` bleibt ohne Dependencies.
+
+Free-Tier (Cloudflare, Stand des Plans §12): 100.000 Worker-Requests und
+100.000 Durable-Object-Requests pro Tag, 10 ms CPU je Request, 5 GB
+DO-Speicher (SQLite). Abgerechnet wird grob: ein WebSocket-Upgrade = 1
+Worker- + 1 DO-Request, Signaling-Nachrichten 20:1, ein TTL-Alarm = 1 Request
+— zusammen etwa 6 Requests pro Partie. Limitüberschreitung führt im Free-Plan
+zu Fehlern, nicht zu Rechnungen.
 
 ## Optional: TURN-Relay
 
