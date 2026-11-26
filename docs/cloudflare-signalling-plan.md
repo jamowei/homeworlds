@@ -1,7 +1,9 @@
 # Cloudflare-Signalisierung für Homeworlds — Umsetzungsplan
 
 Status: **Entwurf zur Umsetzung**, noch kein Code.
-Stand: 2026-11-26.
+Stand: 2026-11-26. Revidiert: Session-Briefs in `docs/signalling-runbook.md`,
+Zeilennummern durch Symbolnamen ersetzt, Reconnect-Widerspruch
+(`attachWebRtc`) aufgelöst.
 
 Ziel: Ein kleiner Cloudflare-Signalisierungsserver (Worker + Durable Object)
 ermöglicht kurze Einladungslinks, Trickle ICE und automatischen Reconnect.
@@ -93,8 +95,10 @@ Browser B ──WebSocket──┘
 wss://<worker-host>/signal?room=<roomId>&client=<clientId>&role=host|guest
 ```
 
-- `roomId`: 128 Bit Zufall, base64url, `^[A-Za-z0-9_-]{22,64}$` (min. 16 Byte
-  bzw. 128 Bit); `createRoomId()` aus `crypto.getRandomValues(new Uint8Array(16))`
+- `roomId`: 16 Byte Zufall (`crypto.getRandomValues(new Uint8Array(16))`),
+  base64url ohne Padding → genau 22 Zeichen. Regex `^[A-Za-z0-9_-]{22,64}$`
+  lässt längere IDs für spätere Formate zu; `createRoomId()` liefert immer 22,
+  der Test prüft die Länge auf `=== 22` (nicht „min. 16 Byte“)
 - `clientId`: pro Tab, in `sessionStorage`; `^[A-Za-z0-9_-]{8,64}$`, für
   Reconnect-Zuordnung. Ein Tab-Duplikat erbt die ID: Der neue Socket ersetzt
   den alten, der alte bekommt `4006` und darf **nicht** reconnecten
@@ -162,11 +166,14 @@ Alle Nachrichten sind JSON, maximal 64 KB.
    - URL leer → bisheriger manueller Flow
    - URL gesetzt → Signaling-Flow
 3. `switchGame(newGameId(), { fresh: true })`, `setLocalRole('host')`,
-   `setActive(true)` (Reihenfolge wie in `createGame`, `app.js:674`)
+   `setActive(true)` (Reihenfolge wie in `createGame()`)
 4. `createWebRtcTransport({ role: 'host', gameId, trickle: true, iceServers })`
    und **sofort** `attachWebRtc(transport)` — vor dem Offer, wie im heutigen
-   Flow: `attachWebRtc` verdrahtet `hub`/`onStatus`, sonst gehen `waiting` und
-   `connected` verloren (`app.js:645`)
+   Flow: `attachWebRtc()` verdrahtet `hub`/`onStatus`, sonst gehen `waiting`
+   und `connected` verloren.
+   **Nur beim Erstaufbau.** `attachWebRtc()` beginnt mit `teardownWebRtc()`
+   (`hub.remove()`, `syncedTransports.delete()`) und darf im WS-only-Reconnect
+   nicht erneut laufen (§6.4).
 5. `roomId` erzeugen (128 Bit), `clientId` aus `sessionStorage` lesen oder
    erzeugen; WS verbinden, auf `welcome` warten
 6. Einladungsfenster zeigt kurzen Link `play.html?room=<roomId>`
@@ -186,9 +193,11 @@ Alle Nachrichten sind JSON, maximal 64 KB.
 
 1. `?room=<roomId>` erkennen, in den Tab-State übernehmen und per
    `history.replaceState` **nur `room`** aus der URL entfernen (andere
-   Query-Parameter wie `game` behalten; analog `clearInviteHash`,
-   `app.js:490-494`); Vorrang vor `?game`/Resume-Gate. `?room` nie an
-   `baseUrl()`/manuelle Links weiterreichen (`app.js:483`).
+   Query-Parameter wie `game` behalten; analog `clearInviteHash()`); Vorrang
+   vor `?game`/Resume-Gate. Neuer Helfer dafür: `baseUrl()` setzt sich aus
+   `location.origin + pathname + search` zusammen und würde `?room` mitnehmen,
+   deshalb URL parsen und nur den Schlüssel `room` löschen — `baseUrl()`
+   selbst nicht patchen (es trägt auch `?game`).
 2. Name-Gate anzeigen (`showInviteGate`-Muster)
 3. Auf „Einladung annehmen“:
    - `clientId` aus `sessionStorage`, WS verbinden
@@ -219,7 +228,7 @@ Alle Nachrichten sind JSON, maximal 64 KB.
 - Diagnose (`__hwDiagnostics`) bekommt Signaling-Felder:
   - `signalConnected`
   - `roomIdHash` (nie die volle ID; beim Connect vorberechnen, weil
-    `__hwDiagnostics` synchron ist, `app.js:542`)
+    `__hwDiagnostics()` synchron ist)
   - `reconnectAttempts`
   - `lastSignalError`
 
@@ -246,6 +255,19 @@ WS schließt
   einem anderen Tab geöffnet“. Sonst verdrängen sich zwei Tabs endlos. Bei
   `4001`/`4004`/`4005`/`4006` den gespeicherten Room-State löschen, damit kein
   Retry gegen einen toten Raum läuft.
+- Schlüssel (versioniert, damit ein Formatwechsel alte Tabs nicht bricht):
+  `hw.signal.v1.clientId` (immer) und `hw.signal.v1.room`
+  (`{roomId, role, gameId}`). Der Host hält die `roomId` zusätzlich nur im
+  Tab-State, damit ein Host-Reload keinen alten Link wiederbelebt. Beim
+  terminalen Fehler wird nur `hw.signal.v1.room` gelöscht, `clientId` bleibt.
+- `pagehide`/`beforeunload`: `bye` senden, dann Socket schließen. Das ist ein
+  sauberes `peer-left`, kein Reconnect-Fall; ohne das wartet der andere Peer
+  auf den WS-Timeout.
+- **WS-only-Reconnect ruft weder `attachWebRtc()` noch `teardownWebRtc()`.**
+  `attachWebRtc()` beginnt mit `teardownWebRtc()`, das `hub.remove()` und
+  `syncedTransports.delete()` ausführt — der Reconnect würde damit die lebende
+  PC und den Sync-Marker zerstören. Renegotiation heißt: denselben Transport
+  weiterbenutzen und nur den Signalisierungs-Socket neu verbinden.
 - Der DO markiert den ersetzten Socket; dessen spätes `webSocketClose` darf
   kein `peer-left` senden. `getWebSockets()` kann den schließenden Socket noch
   führen → nur offene Sockets zählen.
@@ -254,7 +276,7 @@ WS schließt
 - Reload-Race: `peer-joined` kann vor dem DataChannel-Close des alten Gasts
   kommen. Vor dem neuen Offer `peers.remove(old)` + `teardownWebRtc()` bzw. die
   Registry auf `clientId` umstellen; sonst antwortet der Host dem neuen Gast
-  mit `reject` (`app.js:352-356`).
+  mit `reject` (`receiveRemote()`-Pfad).
 - Host-Reload → alter Raum bleibt ohne Host bis zum TTL-Alarm; der Host erzeugt
   über das Resume-Gate einen neuen Raum (neue `roomId`) **für dieselbe
   `gameId`** (kein `fresh`, kein neues Spiel). Gast-Reload → gleicher Raum,
@@ -263,16 +285,17 @@ WS schließt
   neuen Join.
 - **Sync-Regel:** Nur der WS-only-Reconnect unterdrückt `hello`/`sync`. Nach
   PC-`failed`, neuem PC oder Reload ist genau ein Merge-Sync gewollt
-  (`mergeDocuments` gleicht Offline-Divergenz aus, `app.js:399-404`).
+  (`mergeDocuments()` gleicht Offline-Divergenz aus).
   `syncedTransports` hält Transport-Instanzen, keine PCs; der Eintrag wird bei
-  `disconnected` gelöscht (`app.js:261`). Ein pauschales „nie zweiter Sync“
-  würde Offline-Züge verlieren.
+  `disconnected` gelöscht (Transport-Status-Handler). Ein pauschales „nie
+  zweiter Sync“ würde Offline-Züge verlieren.
 - Nach erfolgreichem WS-only-Reconnect sendet niemand ein zweites
   `hello`/`sync`.
 - `renegotiate()` nur auf lebender PC: kein neuer `RTCPeerConnection`, kein
-  zweiter DataChannel, `answered` zurücksetzen (`webrtc.js:513-522`). Der Gast
-  braucht `acceptRenegotiation(blob)` auf demselben PC; `createAnswer()` baut
-  heute einen neuen PC (`webrtc.js:534`) und ist dafür nicht geeignet.
+  zweiter DataChannel, `answered` zurücksetzen (Guard in `acceptAnswer()`).
+  Der Gast braucht `acceptRenegotiation(blob)` auf demselben PC;
+  `createAnswer()` erzeugt heute einen neuen PC und ist dafür nicht geeignet —
+  neuen Pfad additiv ergänzen, den `acceptAnswer()`-Guard nicht aufweichen.
 - Bei PC `failed` oder Reload: `teardownWebRtc()` + `syncedTransports.delete`,
   neuen Transport/PC + DataChannel bauen. Die Signalnachricht `renegotiate`
   entfällt; das neue Offer genügt.
@@ -315,14 +338,17 @@ UI:
 | `worker/room.js` | `SignalRoom` Durable Object, Hibernation, Relay, Limits | — |
 | `worker/room-protocol.js` | reine Raumlogik: Rollen, max. 2, Ziel-Socket, Fehlercodes | `worker/room-protocol.test.js` |
 | `docs/cloudflare-signalling-plan.md` | dieser Plan | — |
+| `docs/signalling-runbook.md` | Session-Briefs, Gates, Befehle für die Abarbeitung | — |
 
 Hinweise:
 
 - `worker/package.json` setzt `"type": "module"` (empfohlen). Root-`npm test`
   ist `node --test` und findet `worker/*.test.js` rekursiv; Node 26 erkennt ESM
   auch ohne das Feld, warnt aber. Mit Feld bleibt die Ausgabe sauber.
-- `worker/node_modules/` gehört in `.gitignore` (dort steht heute nur
-  `.playwright-mcp/`).
+- `worker/node_modules/` steht in `.gitignore` (dort stand bisher nur
+  `.playwright-mcp/`). `node --test` findet `worker/*.test.js` und überspringt
+  `node_modules` automatisch, die Root-Konvention „keine Dependencies“ bleibt
+  damit testseitig unberührt.
 - `transport/ice-queue.js` bleibt ein eigenes Modul: reine Logik ohne DOM und
   ohne `RTCPeerConnection`, also ohne Browser testbar (gleiche Linie wie
   `signalling/codec.js`). Der Name meidet die Kollision mit der
@@ -483,7 +509,7 @@ Verantwortung:
     mitschneiden (`waitForIceGathering(pc, { requireRelay })` parallel starten,
     im Offer-Pfad nicht `await`en) und in `getDiagnostics().gathering` ablegen.
     Fehlt nach `relayGraceMs` ein Relay-Kandidat, loggt die App dieselbe
-    Warnung wie heute (`logGathering`, `transport/webrtc.js:297`). Ohne das
+    Warnung wie heute (`logGathering()`). Ohne das
     fällt die einzige sichtbare Warnung für symmetrisches NAT ohne TURN weg
   - neuer `renegotiate()`-Pfad: neues Offer auf dem **bestehenden**
     `RTCPeerConnection` (kein `new RTCPeerConnection`), `answered = false`
@@ -532,8 +558,8 @@ Mit Signaling:
 - „Kopieren“
 - Hinweis: „Der Link ist 2 Stunden gültig.“
 - `room`-Parameter nach dem Join entfernen, andere Query-Parameter behalten;
-  Fallback-Link ohne `room` erzeugen (`baseUrl()` nur um `room` bereinigen,
-  `app.js:483`)
+  Fallback-Link ohne `room` erzeugen (URL-Helfer aus §6.2; `baseUrl()` enthält
+  `location.search` und gäbe `?room` sonst weiter)
 - aufklappbar: „Manueller Link als Fallback“
 
 Ohne Signaling:
@@ -554,6 +580,10 @@ Ohne Signaling:
 - unverändert
 - Same-Browser-Tabs verbinden weiterhin ohne Worker; erkennt die App vor dem
   WS-Connect bereits einen BC-Peer, wird kein Signaling gestartet
+- Der BC meldet `available` synchron, lange bevor ein Peer registriert ist.
+  Der Check lautet deshalb `peers.size > 0` unmittelbar vor dem WS-Connect,
+  nicht „BC verfügbar“. Das Rest-Race (Tab joint vor dem `hello`) ist
+  akzeptiert und endet in der `4006`-Meldung.
 - Resume-Gate schließt sich automatisch, wenn BroadcastChannel verbindet
 
 ## 11. Sicherheit und Datenschutz
@@ -657,7 +687,7 @@ Hibernation:
   - `renegotiate()` benutzt dieselbe PC-Instanz und keinen zweiten DataChannel
     (nur WS-only; Reload/`failed`: neuer PC + Channel erlaubt)
   - Gast: `acceptRenegotiation()` auf der bestehenden PC; `answered` wird
-    zurückgesetzt (`webrtc.js:513-522`)
+    zurückgesetzt (`acceptAnswer()`-Guard bleibt unangetastet)
 
 ### Lokaler Worker-Test
 
@@ -802,3 +832,24 @@ Hibernation:
 - kein Login
 - keine Änderung an Regeln oder Board-Logik
 - kein Build-Schritt für die statische App
+
+## 18. Ausführung in neuen Sessions
+
+Dieser Plan ist die Spezifikation. Die Abarbeitung steht in
+`docs/signalling-runbook.md`: kurz genug für eine Session, mit
+Ziel · Dateien im Scope · Leseverbot · Befehlen · Gate · Abbruchregel pro
+Session.
+
+- Reihenfolge: **S1** Protokoll → **S2** Worker → **S3** Trickle-Transport →
+  **S4** Signaling-Client → **S5** App-Integration → **S6** Reconnect →
+  **S7** Doku/Deploy.
+- S1/S2 laufen ohne `app.js`-Kontext, S3 nur mit `transport/webrtc.js`, S5/S6
+  sind die invasiven Phasen und bekommen je eine eigene Session.
+- Jede Session endet mit grünem `npm test` und einem Commit
+  `feat(signal): phase N <kurz>`. Rote Tests = Phase nicht fertig, nicht
+  weiterziehen.
+- Zeilennummern sind hier bewusst keine: Symbole per `symbol_search` /
+  `read_symbol` auflösen. Die Nummern aus der ersten Planfassung waren schon
+  nach einem Commit falsch.
+- Regel für den Kontext: pro Session nur der eigene Runbook-Abschnitt plus der
+  zitierte Plan-Abschnitt; `app.js`/`transport/webrtc.js` nie am Stück lesen.
