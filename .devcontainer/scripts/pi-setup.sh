@@ -58,7 +58,36 @@ install_packages "Extension" "${PI_EXTENSIONS[@]}"
 install_packages "Skill" "${PI_SKILLS[@]}"
 
 # ---------------------------------------------------------------
-# 5) pi-lens: typos-Runner abschalten
+# 5) Pi-Beispiel-Extensions als Symlinks (handoff, plan-mode)
+#    Quellen liegen im global installierten Pi-Paket. Pfad über
+#    `npm root -g` auflösen statt hart kodieren: überlebt Node- und
+#    Prefix-Wechsel, an denen feste Pfade brechen.
+# ---------------------------------------------------------------
+PI_PACKAGE_ROOT="$(npm root -g)/@earendil-works/pi-coding-agent"
+EXTENSIONS_DIR="$HOME/.pi/agent/extensions"
+
+# rel = Pfad relativ zu examples/extensions/ (Datei oder Unterordner)
+link_pi_example() {
+  local rel="$1"
+  local src="$PI_PACKAGE_ROOT/examples/extensions/$rel"
+  local dest="$EXTENSIONS_DIR/$rel"
+  if [ ! -e "$src" ]; then
+    echo "WARNUNG: ${src} fehlt (Pi-Version ohne dieses Beispiel) - ${rel} übersprungen"
+    return 0
+  fi
+  mkdir -p "$(dirname "$dest")"
+  ln -sfn "$src" "$dest"
+  log "Extension verlinkt: ${dest} -> ${src}"
+}
+
+# /handoff: Kontext in neue Session übernehmen statt lossy Compaction
+link_pi_example "handoff.ts"
+# /plan, /todos: Read-only-Recon, Schreibwerkzeuge abgeschaltet
+link_pi_example "plan-mode/index.ts"
+link_pi_example "plan-mode/utils.ts"
+
+# ---------------------------------------------------------------
+# 6) pi-lens: typos-Runner abschalten
 #    Der Spellchecker flaggt deutsche UI-Texte als englische Tippfehler
 #    und ist global-only, ein Projekt-.pi-lens.json wird ignoriert. Das
 #    globale Config-File liegt außerhalb des gemounteten Agent-Ordners und
@@ -85,7 +114,7 @@ configure_pi_lens() {
 configure_pi_lens
 
 # ---------------------------------------------------------------
-# 6) Fertig – Zusammenfassung
+# 7) Fertig – Zusammenfassung
 # ---------------------------------------------------------------
 log "Fertig!"
 if command -v pi >/dev/null 2>&1; then
