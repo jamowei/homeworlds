@@ -1,0 +1,14 @@
+{
+  "name": "homeworlds-signal-worker",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare signalling worker + Durable Object for the Homeworlds board.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "smoke": "node relay-smoke.mjs ws://localhost:8787/signal"
+  },
+  "devDependencies": {
+    "wrangler": "^4.42.0"
+  }
+}

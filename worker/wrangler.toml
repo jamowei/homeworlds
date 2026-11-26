@@ -1,0 +1,21 @@
+name = "homeworlds-signal"
+main = "index.js"
+compatibility_date = "2026-11-26"
+
+[observability]
+enabled = true
+
+[durable_objects]
+bindings = [{ name = "ROOMS", class_name = "SignalRoom" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SignalRoom"]
+
+[vars]
+# Comma separated. Only the /signal upgrade is checked; /health stays open.
+ALLOWED_ORIGINS = "http://localhost:8000,http://127.0.0.1:8000"
+# "1" only for local dev with Node test clients (they send no Origin header).
+ALLOW_MISSING_ORIGIN = "0"
+# TTL of a room, counted from the first join. Restart `wrangler dev` to change.
+ROOM_TTL_SECONDS = "7200"

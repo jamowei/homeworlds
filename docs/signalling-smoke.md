@@ -22,6 +22,24 @@ Format:
 
 ## S2 — Worker lokal
 
+- [S2] Gesamtlauf — `npm test 2>&1 | grep -E '^ℹ (tests|pass|fail)'` — `tests 201` / `pass 201` / `fail 0` (177 Alt-Tests + 24 aus S1 unverändert, S2 hat keine `node --test`-Dateien)
+- [S2] `npm install` + `wrangler dev` — `cd worker && npm install && npx wrangler dev --var ALLOW_MISSING_ORIGIN:1` — startet fehlerfrei, `Ready on http://localhost:8787`, `GET /health` → `200`
+- [S2] Relay-Smoke — `cd worker && node relay-smoke.mjs ws://localhost:8787/signal --allow-missing-origin` — `smoke: 15 cases ok`
+- [S2] Relay, Offer/Answer/Candidates — zwei Node-Clients — `offer` beim Gast, `answer` beim Host, `candidate`-Batch (auch `candidates:[]`) jeweils beim Gegenüber angekommen (nur Typen protokolliert)
+- [S2] `peer-joined.replaced` — erster Gast-Join / Gast-Reload — frisch `false`, Ersatz `true`; Host sieht beim Ersetzen `bye` + Close `4006`
+- [S2] `4001` Raum voll — dritter Client — `room-full` + Close `4001`
+- [S2] `4006` ohne `peer-left` — gleiche `clientId` (Gast-Reload und Host-Duplikat) — Alter Socket `bye` + Close `4006`, kein `peer-left` am neuen Socket und am Host (400 ms Fenster), neuer Socket joint normal
+- [S2] `4002` — kein JSON bzw. > 64 KB — `error`/Close `4002`, danach Rejoin derselben `clientId` auf denselben Raum mit `welcome`
+- [S2] `4005` — `offer` vom Gast — `error`/Close `4005` (terminal)
+- [S2] `4003` — 61. Nachricht in 10 s — `error`/Close `4003`
+- [S2] unbekannter `type` — `{type:"definitely-not-a-signal-type"}` — keine Antwort, kein Close; danach relayt ein gültiger `candidate`-Batch weiter
+- [S2] Origin erlaubt — `Origin: http://localhost:8000` am `/signal`-Upgrade — `101`
+- [S2] Origin fehlt (ohne Flag) — `curl -H 'Upgrade: websocket' … '/signal?room=AAAAAAAAAAAAAAAAAAAAAA&client=client0001&role=guest'` — `403` / `origin not allowed`, kein Close `4000`
+- [S2] Origin fremd — `curl --include -H 'Origin: https://evil.example' …` — `403` / `origin not allowed`; Gegenprobe mit `Origin: http://localhost:8000` → `101`
+- [S2] `/health` ohne `Origin` — `curl -s http://localhost:8787/health` — `200` / `{"ok":true,...}`
+- [S2] Worker-Logs — erst Marker `grep -c 'GET /signal'` = 29, dann `grep -E 'sdp|ice-ufrag|clientId|room='` — kein Treffer
+- [S2] `ALLOW_MISSING_ORIGIN` vor Commit — `worker/wrangler.toml` — `"0"`
+
 ## S3 — Trickle-Transport
 
 ## S4 — Signaling-Client
