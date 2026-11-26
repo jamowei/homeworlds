@@ -65,4 +65,14 @@ Format:
 
 ## S6 — Reconnect
 
+- [S6] Gesamtlauf — `npm test 2>&1 | grep -E '^ℹ (tests|pass|fail)'` — `tests 244` / `pass 244` / `fail 0` (177 Alt-Tests + 24 S1 + 18 S3 + 20 S4 unverändert, 5 neu in `worker/room-protocol.test.js`)
+- [S6] Neue Pfade einzeln — `node --test worker/room-protocol.test.js` — `tests 17` / `pass 17` / `fail 0` (12 vor S6 + 5 neu: Reload-Race, Routing nach Gast-Reload, Host-Duplikat, spätes `peer-left`, `4004` vor `4006`)
+- [S6] Gast-Reload — Gast-Tab neu laden, „Verbindung erneuern“ — gleicher Raum/`roomIdHash`, `role: guest`, richtige `gameId`, genau **ein** neues `connect-sync true` am Host (1 → 2), kein `reject`/keine Fehlerzeile
+- [S6] Host-Reload — Host-Tab neu laden — Resume-Gate „Weiterspielen“, „Verbindung erneuern“ öffnet neuen Raum für dieselbe `gameId`, alter Raum bleibt ohne Host
+- [S6] Host-Reload (Gast-Sicht) — Gast setzt „Verbindung erneuern“ im hostlosen Raum — „Gastgeber ist nicht im Raum …“, „Manuellen Link verwenden“ sichtbar (`peer-left`-Pfad zeigt dieselbe Zeile)
+- [S6] Tab-Duplikat — Duplikat-Tab mit geerbter `clientId` — alter Tab: „In einem anderen Tab geöffnet. Das Spiel läuft dort weiter.“ (`4006`, `terminal: true`, `fallback` versteckt, `reconnectAttempts 0`); Duplikat-Tab verbindet zum Host, gleicher `roomIdHash`
+- [S6] Reconnect nach WS-Abbruch — `wrangler dev` gestoppt → Status „Verbindung wird wiederhergestellt …“ → Worker neu gestartet — wieder verbunden, `reconnectAttempts 0`, **kein** neues `connect-sync` (Host 2 → 2, Gast 1 → 1), kein zweites `hello`/`sync`
+- [S6] Raum abgelaufen — `ROOM_TTL_SECONDS = "60"` (isolierte Worker-Kopie des Dev-Laufs), `wrangler dev` neu, neuer Raum, ~60 s — `room-expired`/Close `4004` terminal, „Diese Einladung ist abgelaufen. Erstelle einen neuen Link.“, „Manuellen Link verwenden“ sichtbar, `reconnectAttempts 0`; `git diff worker/wrangler.toml` leer
+- [S6] `connect-sync`-Kriterium — temporärer `console.debug('[Homeworlds signal] connect-sync', transport === webrtc)` in `onConnected()` nach dem Guard — genau eine `true`-Zeile pro neuem Transport nach Reload, keine nach WS-only-Reconnect; Log vor dem Commit entfernt
+
 ## S7 — Abnahme

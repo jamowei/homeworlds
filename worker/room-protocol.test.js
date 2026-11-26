@@ -195,6 +195,81 @@ test('room expiry notifies and closes both sockets and refuses later joins', () 
   assert.ok(sent(late.actions).some((message) => message.type === 'room-expired'));
 });
 
+// --- S6: reload race, tab duplicate, terminal codes ------------------------
+
+test('a replaced guest socket can no longer relay messages after the reload', () => {
+  const state = createRoomState();
+  let result = join(state, 's-host', 'client0001', 'host');
+  result = join(result.state, 's-old-guest', 'client0002', 'guest');
+  result = join(result.state, 's-new-guest', 'client0002', 'guest');
+
+  // The stale socket must not leak an offer/answer into the new generation and
+  // must not consume its rate-limit budget for a message that never travels.
+  const stale = routeMessage(result.state, 's-old-guest', { type: 'bye' }, { now: 0 });
+  assert.equal(stale.delivered, false);
+  assert.deepEqual(stale.actions, []);
+  const staleSocket = stale.state.sockets.find((socket) => socket.id === 's-old-guest');
+  assert.deepEqual(staleSocket.timestamps, []);
+});
+
+test('after a guest reload the new guest routes to the host', () => {
+  const state = createRoomState();
+  let result = join(state, 's-host', 'client0001', 'host');
+  result = join(result.state, 's-old-guest', 'client0002', 'guest');
+  result = join(result.state, 's-new-guest', 'client0002', 'guest');
+
+  const batch = { type: 'candidate', candidates: ['c1'], ufrag: 'u2' };
+  const routed = routeMessage(result.state, 's-new-guest', batch, { now: 0 });
+  assert.equal(routed.delivered, true);
+  assert.equal(routed.actions[0].socketId, 's-host');
+  assert.deepEqual(routed.actions[0].message, batch);
+});
+
+test('a host tab duplicate replaces the host and leaves the guest untouched', () => {
+  const state = hostAndGuest();
+  const duplicate = join(state, 's-host-2', 'client0001', 'host');
+
+  // Kicked host: `bye` + 4006, and no `peer-joined`/`peer-left` for the guest.
+  assert.deepEqual(sent(duplicate.actions), [{ type: 'bye' }]);
+  assert.deepEqual(
+    duplicate.actions.filter((action) => action.kind === 'close'),
+    [{ kind: 'close', socketId: 's-host', code: '4006' }],
+  );
+  assert.equal(peerCount(duplicate.state), 2);
+
+  // The duplicate socket owns the room now and still relays to the guest.
+  const routed = routeMessage(duplicate.state, 's-host-2', { type: 'bye' }, { now: 0 });
+  assert.equal(routed.delivered, true);
+  assert.equal(routed.actions[0].socketId, 's-guest');
+});
+
+test('the replaced host closing late emits no peer-left', () => {
+  const state = hostAndGuest();
+  const duplicate = join(state, 's-host-2', 'client0001', 'host');
+
+  const lateClose = leaveRoom(duplicate.state, 's-host');
+  assert.deepEqual(lateClose.actions, []);
+  assert.equal(peerCount(lateClose.state), 2);
+});
+
+test('room expiry wins over a replacement join of the same clientId', () => {
+  const state = hostAndGuest();
+  const expired = expireRoom(state);
+
+  const late = join(expired.state, 's-host-2', 'client0001', 'host');
+  // Terminal 4004, not 4006: no `bye` to the old socket, no replacement.
+  assert.deepEqual(
+    late.actions.filter((action) => action.kind === 'send').map((action) => action.message.type),
+    ['room-expired'],
+  );
+  assert.equal(sent(late.actions)[0].code, '4004');
+  assert.deepEqual(
+    late.actions.filter((action) => action.kind === 'close'),
+    [{ kind: 'close', socketId: 's-host-2', code: '4004' }],
+  );
+  assert.equal(peerCount(late.state), 0);
+});
+
 test('an invalid role is refused with 4005', () => {
   const state = createRoomState();
   const result = join(state, 's-bad', 'client0001', 'spectator');

@@ -43,9 +43,15 @@ const ACTIVE_KEY = 'hw-active';
 // Per-tab: the player already chose "ohne Gegner weiterarbeiten" for this saved
 // game, so a reload should not put the resume gate in front of the board again.
 const RESUME_SKIP_KEY = 'hw-resume-skip';
-// Per-tab signalling session: the room we joined and the client id we use for
-// it. Kept out of the document so a reload can rejoin the same room (§10.4).
-const SIGNAL_SESSION_KEY = 'hw-signal';
+// Per-tab signalling session, split and versioned so an old tab with a
+// different format can never break a new one (§6.4). The `clientId` stays for
+// the life of the tab; the room state is what a terminal close code clears.
+const SIGNAL_CLIENT_KEY = 'hw.signal.v1.clientId';
+const SIGNAL_ROOM_KEY = 'hw.signal.v1.room';
+// Close codes that end the room: no retry, and the stored room state goes away
+// so no reconnect fights for a room that is gone (§6.4). `4002` (invalid/too
+// large) and `4003` (rate limit) are deliberately absent: they reconnect and
+// keep the room state.
 // A guest waits this long for the host's offer after `welcome` before it falls
 // back to the manual link. The host waits for a guest only through `welcome`'s
 // `peerCount`, so no timer is needed on that side.
@@ -220,6 +226,11 @@ let opponentName = null;
 // as a suffix in the status once WebRTC has selected a candidate pair.
 let connectionPath = null;
 const transportStatus = new Map();
+// WS-only reconnect: the signalling socket is in backoff while the DataChannel
+// keeps the board alive, so the status line says so instead of opening the gate
+// (§6.4). Declared here because the first `updateStatus()` runs during module
+// init, long before the signalling section below.
+let signalRestoring = false;
 let peers = createPeerRegistry({ self: PEER_ID, limit: 2 });
 const rejectedPeers = new Set();
 // Which transports have delivered messages from which peer. A peer can be
@@ -287,6 +298,9 @@ const hub = createHub({
 });
 
 let broadcast = null;
+// Declared with the transport state: `hub` callbacks (and the first status
+// paint) can run during module init, before the handshake section below.
+let webrtc = null;
 function useBroadcast(id) {
   if (broadcast) hub.remove(broadcast);
   broadcast = createBroadcastTransport(`hw-board:${id}`);
@@ -306,7 +320,11 @@ function updateStatus() {
     showGate(false);
   }
   statusEl.dataset.state = state;
-  statusEl.textContent = statusText(state, { opponentName, connectionPath });
+  // A WS-only reconnect leaves the board connected (the DataChannel is a
+  // separate socket), so the relay gap is a status note, not a gate (§6.4).
+  statusEl.textContent = signalRestoring
+    ? 'Verbindung wird wiederhergestellt …'
+    : statusText(state, { opponentName, connectionPath });
 }
 
 // The zoom readout sits next to the status. Zoom lives on the document camera,
@@ -469,8 +487,6 @@ function applyPresence(message) {
 }
 
 // --- Handshake UI -------------------------------------------------------
-
-let webrtc = null;
 
 // WebRTC needs a secure context and browser support. On `file://` the warning
 // is shown and peer connections are refused outright (BroadcastChannel tab sync
@@ -866,26 +882,57 @@ function createSignalInbox() {
   return { deliver, next, reset };
 }
 
+function readSignalClientId() {
+  try {
+    const value = sessionStorage.getItem(SIGNAL_CLIENT_KEY);
+    return typeof value === 'string' && value.length >= 8 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeSignalClientId(clientId) {
+  try {
+    sessionStorage.setItem(SIGNAL_CLIENT_KEY, clientId);
+  } catch {
+    /* sessionStorage can be unavailable; the tab then reconnects with a new id */
+  }
+}
+
+// The guest remembers the room so a reload can rejoin it; the host deliberately
+// does not (`roomId: null`), otherwise a host reload would revive an old link
+// that no longer has a host (§6.4). Both remember the game and their role.
 function readSignalSession() {
   try {
-    const raw = sessionStorage.getItem(SIGNAL_SESSION_KEY);
+    const raw = sessionStorage.getItem(SIGNAL_ROOM_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
+    const role = parsed.role === 'host' ? 'host' : 'guest';
     return {
-      roomId: typeof parsed.roomId === 'string' ? parsed.roomId : null,
-      clientId: typeof parsed.clientId === 'string' ? parsed.clientId : null,
-      role: parsed.role === 'guest' ? 'guest' : 'host',
+      roomId: role === 'guest' && typeof parsed.roomId === 'string' ? parsed.roomId : null,
+      role,
+      gameId: typeof parsed.gameId === 'string' ? parsed.gameId : null,
     };
   } catch {
     return null;
   }
 }
 
+// `null` (or a guest entry without a valid room) removes the room state and
+// keeps the `clientId` — a terminal error must not force a new socket identity.
 function storeSignalSession(session) {
   try {
-    if (!session || !session.roomId) sessionStorage.removeItem(SIGNAL_SESSION_KEY);
-    else sessionStorage.setItem(SIGNAL_SESSION_KEY, JSON.stringify(session));
+    const role = session?.role === 'host' ? 'host' : 'guest';
+    const roomId = typeof session?.roomId === 'string' ? session.roomId : null;
+    if (!session || (role === 'guest' && !isValidRoomId(roomId))) {
+      sessionStorage.removeItem(SIGNAL_ROOM_KEY);
+      return;
+    }
+    const stored = role === 'host'
+      ? { role, gameId: session.gameId ?? gameId }
+      : { roomId, role, gameId: session.gameId ?? gameId };
+    sessionStorage.setItem(SIGNAL_ROOM_KEY, JSON.stringify(stored));
   } catch {
     /* sessionStorage can be unavailable; the room is then simply not remembered */
   }
@@ -894,9 +941,11 @@ function storeSignalSession(session) {
 // The signalling `client` parameter must match `^[A-Za-z0-9_-]{8,64}$`, which a
 // dashless 22-character room id already does.
 function ensureSignalClientId() {
-  const existing = readSignalSession()?.clientId;
-  if (typeof existing === 'string' && existing.length >= 8) return existing;
-  return createRoomId();
+  const existing = readSignalClientId();
+  if (existing) return existing;
+  const created = createRoomId();
+  storeSignalClientId(created);
+  return created;
 }
 
 // A short link keeps every other query parameter (`?game=`, …) but replaces the
@@ -943,6 +992,25 @@ function clearRoomParam() {
   return room;
 }
 
+// Close codes arrive as numbers in an `error` message and as strings on the
+// WebSocket close frame; one normalised form keeps both paths identical.
+function normalizeSignalCode(code) {
+  const value = Number(code);
+  return Number.isInteger(value) ? value : null;
+}
+
+const TERMINAL_SIGNAL_CODES = new Set([4000, 4001, 4004, 4005, 4006]);
+
+// One German line per terminal code (§6.5). The same text comes from the
+// `error` message and from the close frame, so `showSignalFailure()` dedupes it.
+function terminalSignalText(code, message) {
+  if (code === 4006) return 'In einem anderen Tab geöffnet. Das Spiel läuft dort weiter.';
+  if (code === 4004) return 'Diese Einladung ist abgelaufen. Erstelle einen neuen Link.';
+  if (code === 4001) return 'Dieser Raum ist bereits voll.';
+  if (code === 4000 || code === 4005) return 'Die Signalisierung wurde abgelehnt. Nutze den manuellen Link.';
+  return `Signalisierung beendet${code === null ? '' : ` (${code})`}: ${message || 'unbekannter Fehler'}`;
+}
+
 // One visible error plus the manual way out (§6.5). Repeated reports of the same
 // failure (a `room-expired` message and the matching close code, say) must not
 // stack up.
@@ -960,8 +1028,25 @@ function clearSignalFailure() {
   ui.setGateFallback(false);
 }
 
+// Drop every non-self entry from the peer registry and the source bookkeeping
+// that keeps it alive. Used only for the reload race: the board key of the
+// reloaded guest is gone with its page, so nothing else can clear it (§6.4).
+function dropSignalOpponentPeer() {
+  let removed = false;
+  for (const id of peers.ids) {
+    if (id === PEER_ID) continue;
+    peers.remove(id);
+    peerSources.delete(id);
+    removed = true;
+  }
+  if (!removed) return;
+  opponentName = null;
+  updateStatus();
+}
+
 function stopSignalling() {
   const client = signal;
+  signalRestoring = false;
   signal = null;
   signalRoomId = null;
   pendingSignalCandidates = [];
@@ -990,18 +1075,39 @@ function startSignalling({ roomId, clientId, role }) {
       handleIncomingSignal(message, role);
     },
     onStatus: (status) => {
-      if (status === 'reconnecting' && currentStatus() !== 'connected') {
-        showGate(true);
-        showError('gate-error', 'Verbindung wird wiederhergestellt …');
+      // WS-only reconnect: same room, same clientId, same PC and DataChannel.
+      // Nothing here may call `attachWebRtc()`/`teardownWebRtc()` or send a
+      // second `hello`/`sync` — the connection never went down (§6.4).
+      if (status === 'reconnecting') {
+        signalRestoring = true;
+        updateStatus();
+        return;
+      }
+      if (status === 'open') {
+        signalRestoring = false;
+        clearSignalFailure();
+        updateStatus();
+        return;
       }
       if (status === 'failed') {
+        signalRestoring = false;
+        updateStatus();
         showSignalFailure('Der Signalisierungs-Server ist nicht erreichbar. Nutze den manuellen Link.');
       }
     },
     onError: (error) => {
+      const code = normalizeSignalCode(error?.code);
+      if (TERMINAL_SIGNAL_CODES.has(code)) {
+        // Terminal: no retry. Only the room state goes, the clientId stays.
+        storeSignalSession(null);
+        showSignalFailure(terminalSignalText(code, error?.message), { fallback: code !== 4006 });
+        return;
+      }
+      // `4002`/`4003` and a plain socket error reconnect and keep the room.
       if (!error?.terminal) return;
-      const code = error.code === null || error.code === undefined ? '' : ` (${error.code})`;
-      showSignalFailure(`Signalisierung beendet${code}: ${error.message || 'unbekannter Fehler'}`);
+      showSignalFailure(
+        `Signalisierung beendet: ${error.message || 'unbekannter Fehler'}. Nutze den manuellen Link.`,
+      );
     },
   });
   signal.connect();
@@ -1086,31 +1192,45 @@ function handleIncomingSignal(message, role) {
   switch (message.type) {
     case 'welcome':
       // A reconnecting host also learns from `welcome` that the guest is there
-      // (no `peer-joined` on that path, §6.4).
-      if (role === 'host' && (message.peerCount ?? 0) >= 2) sendSignalOffer({ replaced: false });
+      // (no `peer-joined` on that path, §6.4). A live DataChannel means the
+      // board never went down, so this is a WS-only reconnect: no second offer,
+      // no new PC, no extra sync.
+      if (role === 'host' && (message.peerCount ?? 0) >= 2 && !webrtc?.isConnected?.()) {
+        sendSignalOffer({ replaced: false });
+      }
       break;
     case 'peer-joined':
       // Separate map, never the peer registry (§10.5).
       signalPeers.set('guest', message.clientId || null);
-      if (!webrtc?.isConnected?.() || message.replaced === true) {
-        sendSignalOffer({ replaced: message.replaced === true });
-      }
+      // Reload race (§6.4): a reloaded guest brings a new page-level `PEER_ID`
+      // and a brand-new PC, so the stale entry must go before its `hello`.
+      if (message.replaced === true) dropSignalOpponentPeer();
+      scheduleGuestOffer({ replaced: message.replaced === true });
       break;
     case 'peer-left':
       signalPeers.delete(role === 'host' ? 'guest' : 'host');
       // The DataChannel may still be open; the transport status decides when the
-      // peer leaves the registry, not the socket going quiet.
+      // peer leaves the registry, not the socket going quiet. A guest whose
+      // board link died is in the host-missing state: say so and offer the
+      // manual way out instead of a generic NAT error (§6.4/§6.5).
+      if (role === 'guest' && !webrtc?.isConnected?.()) {
+        showSignalFailure('Gastgeber ist nicht im Raum. Warte auf den neuen Link oder nutze den manuellen Link.');
+      }
       break;
     case 'bye':
-      // The server kicked this socket because the same `clientId` joined again
-      // (tab duplicate / reload). The follow-up close is `4006` and terminal.
-      showSignalFailure('In einem anderen Tab geöffnet. Das Spiel läuft dort weiter.', { fallback: false });
+      // Two quite different sources: the server kicks a replaced socket (tab
+      // duplicate / reload, terminal close `4006`) or the peer itself said
+      // goodbye from `pagehide` over the relay. Only the close code separates
+      // them, so `bye` stays silent here: the terminal `4006` handler clears
+      // the room state, `peer-left` plus the DataChannel rule the board (§6.4).
       break;
     case 'room-full':
-      showSignalFailure('Dieser Raum ist bereits voll.');
+      storeSignalSession(null);
+      showSignalFailure(terminalSignalText(4001));
       break;
     case 'room-expired':
-      showSignalFailure('Diese Einladung ist abgelaufen. Erstelle einen neuen Link.', { fallback: false });
+      storeSignalSession(null);
+      showSignalFailure(terminalSignalText(4004));
       break;
     case 'answer':
       if (role === 'host' && message.blob) acceptSignalAnswer(fromSignalBlob(message.blob));
@@ -1144,6 +1264,56 @@ async function acceptSignalAnswer(blob) {
     });
   } finally {
     setBusy(false);
+  }
+}
+
+// A joining guest can mean two very different things (§6.4): a WS-only
+// reconnect (page alive, PC/DataChannel open in the same tab → do nothing) or a
+// reload (new page, new PC → fresh offer). `peer-joined.replaced` cannot tell
+// them apart and the reloaded guest's DataChannel often closes a moment *after*
+// `peer-joined`, so a still-connected PC gets a short settle window before it
+// is declared dead.
+let guestOfferTimer = null;
+function scheduleGuestOffer({ replaced = false, delayMs = 2000 } = {}) {
+  clearTimeout(guestOfferTimer);
+  // `replaced` means the old socket was still open: tab duplicate or the reload
+  // race. The old page is on its way out, so its PC is never the one to reuse —
+  // build a fresh one and offer at once (§6.4).
+  if (replaced) {
+    void offerOnFreshHostTransport();
+    return;
+  }
+  if (!webrtc || !webrtc.isConnected?.()) {
+    // First guest of a new room, or a PC that already reported dead.
+    void offerOnFreshHostTransport();
+    return;
+  }
+  // Same page reconnected its socket (WS-only): its PC/DataChannel is alive, so
+  // nothing is rebuilt or re-synced. A reload whose old socket had already
+  // closed looks identical for a moment — if the PC dies inside the grace
+  // window, this turns into a fresh offer instead.
+  guestOfferTimer = setTimeout(() => {
+    guestOfferTimer = null;
+    if (webrtc?.isConnected?.()) return;
+    void offerOnFreshHostTransport();
+  }, delayMs);
+}
+
+// Drop the stale board peer and the dead PC, then offer on a fresh one.
+// `teardownWebRtc()` also removes the old transport from `hub` and
+// `syncedTransports`, so the new connection syncs exactly once (§6.4).
+async function offerOnFreshHostTransport() {
+  try {
+    dropSignalOpponentPeer();
+    teardownWebRtc();
+    const transport = attachWebRtc(
+      createWebRtcTransport({ role: 'host', gameId, trickle: true, iceServers: await getIceServers() }),
+    );
+    wireSignalledWebRtc(transport);
+    await sendSignalOffer();
+  } catch (error) {
+    showGate(true);
+    showError('gate-error', error?.message || 'Neues Angebot konnte nicht gesendet werden.');
   }
 }
 
@@ -1199,7 +1369,7 @@ async function joinViaSignal(roomId) {
   try {
     setResumeSkipped(false);
     const clientId = ensureSignalClientId();
-    storeSignalSession({ roomId, clientId, role: 'guest' });
+    storeSignalSession({ roomId, role: 'guest', gameId });
     const { inbox } = startSignalling({ roomId, clientId, role: 'guest' });
     const welcome = await inbox.next((message) => message.type === 'welcome', {
       timeoutMs: SIGNAL_WELCOME_TIMEOUT_MS,
@@ -1228,6 +1398,9 @@ async function acceptSignalOffer(blob) {
   // reject the fresh offer (§6.2 step 5).
   teardownWebRtc();
   switchGame(blob.gameId || gameId);
+  // The host names the game, so the guest's stored room only learns its
+  // `gameId` here — after the offer, before the reload could happen (§6.4).
+  if (signalRoomId) storeSignalSession({ roomId: signalRoomId, role: 'guest', gameId });
   setLocalRole('guest');
   setActive(true);
   const transport = attachWebRtc(
@@ -1278,7 +1451,7 @@ async function createGameViaSignal() {
     wireSignalledWebRtc(transport);
     const roomId = createRoomId();
     const clientId = ensureSignalClientId();
-    storeSignalSession({ roomId, clientId, role: 'host' });
+    storeSignalSession({ roomId, role: 'host', gameId });
     startSignalling({ roomId, clientId, role: 'host' });
     showSignalHandshake(
       'Einladung teilen',
@@ -1305,8 +1478,13 @@ async function reconnectViaSignal() {
     showError('gate-error', block);
     return;
   }
+  // The stored guest session wins over `localRole`: a reloaded tab may carry a
+  // stale `?game` in its URL (the room link keeps the host's old parameters),
+  // so `localRole` can read "host" even though this tab is the guest. Rejoining
+  // the remembered room is the correct resume (§6.4); the offer then restores
+  // the real `gameId` and with it the saved board.
   const session = readSignalSession();
-  if (localRole === 'guest' && session?.role === 'guest' && isValidRoomId(session.roomId)) {
+  if (session?.role === 'guest' && isValidRoomId(session.roomId)) {
     await joinViaSignal(session.roomId);
     return;
   }
@@ -1323,7 +1501,7 @@ async function reconnectViaSignal() {
     wireSignalledWebRtc(transport);
     const roomId = createRoomId();
     const clientId = ensureSignalClientId();
-    storeSignalSession({ roomId, clientId, role: 'host' });
+    storeSignalSession({ roomId, role: 'host', gameId });
     startSignalling({ roomId, clientId, role: 'host' });
     showSignalHandshake(
       'Verbindung erneuern',
@@ -1490,7 +1668,23 @@ requestAnimationFrame(() => {
   setBusy(false);
 });
 
-addEventListener('pagehide', flushSave);
+// Leaving the page is a clean goodbye, not a reconnect: send `bye` while the
+// socket is still open, then close it, then persist the board (§6.4). Without
+// the `bye` the other peer waits for the WebSocket timeout.
+addEventListener('pagehide', () => {
+  try {
+    signal?.send?.({ type: 'bye' });
+  } catch {
+    /* socket already gone */
+  }
+  try {
+    signal?.close?.();
+  } catch {
+    /* socket already gone */
+  }
+  signal = null;
+  flushSave();
+});
 
 $('reset')?.addEventListener('click', () => {
   const confirmed = window.confirm(
@@ -1598,7 +1792,12 @@ if (webRtcBlockReason()) {
 // *here*, long before any WebSocket connect. A reload then resumes instead of
 // joining a room that is already full.
 const roomFromUrl = clearRoomParam();
-if (roomFromUrl) storeSignalSession({ roomId: roomFromUrl, clientId: ensureSignalClientId(), role: 'guest' });
+if (roomFromUrl) {
+  // `?room` is consumed into the tab state before any socket exists, so a
+  // reload resumes this room instead of re-joining a full one (§6.2/§6.4).
+  ensureSignalClientId();
+  storeSignalSession({ roomId: roomFromUrl, role: 'guest', gameId });
+}
 
 const hasInvite = /#hw2?=/.test(location.hash || '');
 if (roomFromUrl && SIGNAL_URL) {
