@@ -25,8 +25,11 @@ import { createBroadcastTransport } from './transport/broadcast.js';
 import { createPeerRegistry } from './transport/peers.js';
 import { createWebRtcTransport, isWebRtcSupported, DEFAULT_ICE_SERVERS, fetchMeteredIceServers, mergeIceServers } from './transport/webrtc.js';
 import { encodeFragment, decodeFragment, decodePaste } from './signalling/codec.js';
+import { createRoomId, isValidRoomId } from './signalling/protocol.js';
+import { createSignallingClient } from './transport/signalling.js';
 import { exportDocument, importDocument } from './core/io.js';
 import { TURN_CONFIG } from './turn.config.js';
+import { SIGNAL_URL } from './signal.config.js';
 import { aggregateStatus, statusText } from './app/status.js';
 import { createRoles } from './app/roles.js';
 import { createUi } from './app/ui.js';
@@ -40,6 +43,17 @@ const ACTIVE_KEY = 'hw-active';
 // Per-tab: the player already chose "ohne Gegner weiterarbeiten" for this saved
 // game, so a reload should not put the resume gate in front of the board again.
 const RESUME_SKIP_KEY = 'hw-resume-skip';
+// Per-tab signalling session: the room we joined and the client id we use for
+// it. Kept out of the document so a reload can rejoin the same room (§10.4).
+const SIGNAL_SESSION_KEY = 'hw-signal';
+// A guest waits this long for the host's offer after `welcome` before it falls
+// back to the manual link. The host waits for a guest only through `welcome`'s
+// `peerCount`, so no timer is needed on that side.
+const SIGNAL_WELCOME_TIMEOUT_MS = 5000;
+const SIGNAL_OFFER_TIMEOUT_MS = 15000;
+// Candidates are trickled in small groups instead of one WebSocket message per
+// candidate.
+const SIGNAL_CANDIDATE_BATCH_MS = 120;
 
 function resumeSkipped() {
   try {
@@ -552,6 +566,12 @@ globalThis.__hwDiagnostics = () => {
       status: currentStatus(),
       userAgent: navigator.userAgent,
       transport: webrtc?.getDiagnostics?.() || null,
+      // Signalling fields (§6.3): never the full room id — only its hash, which
+      // is precomputed at connect because this function is synchronous.
+      signalConnected: signal?.isOpen?.() === true,
+      roomIdHash: signalRoomHash,
+      reconnectAttempts: signal?.getDiagnostics?.().reconnectAttempts ?? 0,
+      lastSignalError: signal?.lastSignalError?.() ?? null,
     };
   } catch (error) {
     return { time: new Date().toISOString(), error: String(error) };
@@ -577,6 +597,10 @@ function leaveGame() {
   // close itself waits one tick: BroadcastChannel.close() discards queued
   // messages and has no close event, so an immediate close would lose the bye.
   hub.send({ type: 'bye', id: messageId(), by: PEER_ID });
+  // The signalling socket outlives the board, so it is closed explicitly.
+  stopSignalling();
+  storeSignalSession(null);
+  clearSignalFailure();
   const oldWebrtc = webrtc;
   const oldBroadcast = broadcast;
   webrtc = null;
@@ -780,6 +804,571 @@ async function acceptReplyText(text) {
   }
 }
 
+// --- Signalling (plan §6.1/§6.2/§6.3, §10) ------------------------------
+//
+// With `SIGNAL_URL` set the invite/reply copy-paste is replaced by a short room
+// link: the two browsers exchange offer, answer and candidates over a WebSocket
+// relay; the board itself keeps riding the DataChannel. An empty `SIGNAL_URL`
+// leaves every function here unused, so the manual flow is untouched.
+
+// The signal → clientId map is deliberately separate from `peers`: the peer
+// registry is keyed by `PEER_ID` and holds at most two entries (including
+// `self`). A `clientId` key there would count the guest as a third entry and
+// reject it (§10.5). Key is the remote role, value the `clientId` the server
+// reported.
+const signalPeers = new Map();
+let signal = null;
+let signalRoomId = null;
+let signalRoomHash = null;
+let offerInFlight = false;
+let lastShownSignalError = null;
+let pendingSignalCandidates = [];
+
+// A tiny queue between the socket callbacks and the async join flow: events
+// (welcome, peer-joined) are handled immediately, while offer/answer/candidate
+// bytes are either handed to a waiting `next()` or parked until one arrives.
+function createSignalInbox() {
+  const queue = [];
+  const waiters = [];
+
+  function deliver(message) {
+    for (let i = 0; i < waiters.length; i += 1) {
+      const waiter = waiters[i];
+      if (!waiter.match(message)) continue;
+      waiters.splice(i, 1);
+      clearTimeout(waiter.timer);
+      waiter.resolve(message);
+      return;
+    }
+    queue.push(message);
+  }
+
+  function next(match, { timeoutMs = SIGNAL_OFFER_TIMEOUT_MS, timeoutMessage } = {}) {
+    const index = queue.findIndex(match);
+    if (index >= 0) return Promise.resolve(queue.splice(index, 1)[0]);
+    return new Promise((resolve, reject) => {
+      const waiter = { match, resolve, timer: null };
+      waiter.timer = setTimeout(() => {
+        const at = waiters.indexOf(waiter);
+        if (at >= 0) waiters.splice(at, 1);
+        reject(new Error(timeoutMessage || 'Zeitüberschreitung beim Signalisieren.'));
+      }, timeoutMs);
+      waiters.push(waiter);
+    });
+  }
+
+  function reset() {
+    queue.length = 0;
+    for (const waiter of waiters) clearTimeout(waiter.timer);
+    waiters.length = 0;
+  }
+
+  return { deliver, next, reset };
+}
+
+function readSignalSession() {
+  try {
+    const raw = sessionStorage.getItem(SIGNAL_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      roomId: typeof parsed.roomId === 'string' ? parsed.roomId : null,
+      clientId: typeof parsed.clientId === 'string' ? parsed.clientId : null,
+      role: parsed.role === 'guest' ? 'guest' : 'host',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function storeSignalSession(session) {
+  try {
+    if (!session || !session.roomId) sessionStorage.removeItem(SIGNAL_SESSION_KEY);
+    else sessionStorage.setItem(SIGNAL_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    /* sessionStorage can be unavailable; the room is then simply not remembered */
+  }
+}
+
+// The signalling `client` parameter must match `^[A-Za-z0-9_-]{8,64}$`, which a
+// dashless 22-character room id already does.
+function ensureSignalClientId() {
+  const existing = readSignalSession()?.clientId;
+  if (typeof existing === 'string' && existing.length >= 8) return existing;
+  return createRoomId();
+}
+
+// A short link keeps every other query parameter (`?game=`, …) but replaces the
+// room. `baseUrl()` would carry the current `?room` along, hence a real URL.
+function roomLinkFor(roomId) {
+  const url = new URL(location.href);
+  url.hash = '';
+  url.searchParams.set('room', roomId);
+  return url.toString();
+}
+
+// Single use: the guest copies the room into the tab state and drops the
+// parameter *before* the WebSocket connect (§6.2). A reload then starts the
+// resume gate instead of re-joining a room that is already full.
+async function prepareRoomHash(roomId) {
+  signalRoomHash = null;
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(roomId));
+    signalRoomHash = [...new Uint8Array(digest).slice(0, 8)]
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    // No SubtleCrypto (or no secure context): the hash stays absent rather than
+    // the room id leaking into the diagnostics.
+    signalRoomHash = null;
+  }
+}
+
+function clearRoomParam() {
+  let url;
+  try {
+    url = new URL(location.href);
+  } catch {
+    return null;
+  }
+  const room = url.searchParams.get('room');
+  if (!room) return null;
+  url.searchParams.delete('room');
+  try {
+    history.replaceState(null, '', url.pathname + url.search + url.hash);
+  } catch {
+    /* history is not available; the tab state already holds the room */
+  }
+  return room;
+}
+
+// One visible error plus the manual way out (§6.5). Repeated reports of the same
+// failure (a `room-expired` message and the matching close code, say) must not
+// stack up.
+function showSignalFailure(message, { fallback = true } = {}) {
+  const text = message || 'Signalisierung fehlgeschlagen.';
+  if (text === lastShownSignalError) return;
+  lastShownSignalError = text;
+  showGate(true);
+  showError('gate-error', text);
+  ui.setGateFallback(fallback);
+}
+
+function clearSignalFailure() {
+  lastShownSignalError = null;
+  ui.setGateFallback(false);
+}
+
+function stopSignalling() {
+  const client = signal;
+  signal = null;
+  signalRoomId = null;
+  pendingSignalCandidates = [];
+  if (client) {
+    try {
+      client.close();
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
+function startSignalling({ roomId, clientId, role }) {
+  stopSignalling();
+  const inbox = createSignalInbox();
+  signalRoomId = roomId;
+  prepareRoomHash(roomId);
+
+  signal = createSignallingClient({
+    url: SIGNAL_URL,
+    roomId,
+    clientId,
+    role,
+    onMessage: (message) => {
+      inbox.deliver(message);
+      handleIncomingSignal(message, role);
+    },
+    onStatus: (status) => {
+      if (status === 'reconnecting' && currentStatus() !== 'connected') {
+        showGate(true);
+        showError('gate-error', 'Verbindung wird wiederhergestellt …');
+      }
+      if (status === 'failed') {
+        showSignalFailure('Der Signalisierungs-Server ist nicht erreichbar. Nutze den manuellen Link.');
+      }
+    },
+    onError: (error) => {
+      if (!error?.terminal) return;
+      const code = error.code === null || error.code === undefined ? '' : ` (${error.code})`;
+      showSignalFailure(`Signalisierung beendet${code}: ${error.message || 'unbekannter Fehler'}`);
+    },
+  });
+  signal.connect();
+  return { client: signal, inbox };
+}
+
+// The signalling envelope validates `blob.sdp` as a string (plan §5), while the
+// manual-link blob carries the whole `RTCSessionDescription` object. Wrap it on
+// the way out and restore it on arrival, so both paths share one blob shape.
+function toSignalBlob(blob) {
+  if (!blob || typeof blob.sdp === 'string') return blob;
+  return { ...blob, sdp: JSON.stringify(blob.sdp) };
+}
+
+function fromSignalBlob(blob) {
+  if (!blob || typeof blob.sdp !== 'string') return blob;
+  try {
+    const parsed = JSON.parse(blob.sdp);
+    if (parsed && typeof parsed === 'object') return { ...blob, sdp: parsed };
+  } catch {
+    /* plain SDP string: keep it as it is */
+  }
+  return blob;
+}
+
+function signalSendCandidates(candidates, ufrag) {
+  if (!signal || !ufrag || !candidates?.length) return;
+  signal.sendCandidates(candidates, ufrag);
+}
+
+// Host side: trickle out of the transport goes into small batches so the relay
+// sees one message per flurry instead of one per candidate (§9.2). The handlers
+// merge, so the hub keeps message/status delivery.
+function wireSignalledWebRtc(transport, client = signal) {
+  if (!transport) return transport;
+  let batch = [];
+  let batchUfrag = null;
+  let timer = null;
+
+  function flush() {
+    clearTimeout(timer);
+    timer = null;
+    if (!batch.length) return;
+    const pending = batch;
+    const ufrag = batchUfrag;
+    batch = [];
+    if (client) client.sendCandidates(pending, ufrag);
+    else signalSendCandidates(pending, ufrag);
+  }
+
+  transport.setHandlers({
+    onCandidate: (candidate, ufrag) => {
+      if (ufrag) batchUfrag = ufrag;
+      if (candidate) batch.push(candidate);
+      if (!candidate) flush();
+      else if (!timer) timer = setTimeout(flush, SIGNAL_CANDIDATE_BATCH_MS);
+    },
+  });
+  return transport;
+}
+
+function handleSignalCandidate(message) {
+  if (!Array.isArray(message?.candidates) || !message.ufrag) return;
+  if (!webrtc) {
+    // The guest's transport is created in the same tick as the offer; anything
+    // earlier is held until `createAnswer()` has set the remote description.
+    pendingSignalCandidates.push(message);
+    return;
+  }
+  webrtc.addIceCandidates(message.candidates, message.ufrag);
+}
+
+function flushPendingSignalCandidates() {
+  const pending = pendingSignalCandidates;
+  pendingSignalCandidates = [];
+  if (!webrtc) return;
+  for (const message of pending) webrtc.addIceCandidates(message.candidates, message.ufrag);
+}
+
+function handleIncomingSignal(message, role) {
+  if (!message || typeof message !== 'object') return;
+  switch (message.type) {
+    case 'welcome':
+      // A reconnecting host also learns from `welcome` that the guest is there
+      // (no `peer-joined` on that path, §6.4).
+      if (role === 'host' && (message.peerCount ?? 0) >= 2) sendSignalOffer({ replaced: false });
+      break;
+    case 'peer-joined':
+      // Separate map, never the peer registry (§10.5).
+      signalPeers.set('guest', message.clientId || null);
+      if (!webrtc?.isConnected?.() || message.replaced === true) {
+        sendSignalOffer({ replaced: message.replaced === true });
+      }
+      break;
+    case 'peer-left':
+      signalPeers.delete(role === 'host' ? 'guest' : 'host');
+      // The DataChannel may still be open; the transport status decides when the
+      // peer leaves the registry, not the socket going quiet.
+      break;
+    case 'bye':
+      // The server kicked this socket because the same `clientId` joined again
+      // (tab duplicate / reload). The follow-up close is `4006` and terminal.
+      showSignalFailure('In einem anderen Tab geöffnet. Das Spiel läuft dort weiter.', { fallback: false });
+      break;
+    case 'room-full':
+      showSignalFailure('Dieser Raum ist bereits voll.');
+      break;
+    case 'room-expired':
+      showSignalFailure('Diese Einladung ist abgelaufen. Erstelle einen neuen Link.', { fallback: false });
+      break;
+    case 'answer':
+      if (role === 'host' && message.blob) acceptSignalAnswer(fromSignalBlob(message.blob));
+      break;
+    case 'candidate':
+      handleSignalCandidate(message);
+      break;
+    case 'error': {
+      const code = message.code === undefined || message.code === null ? '' : ` (${message.code})`;
+      showSignalFailure(`Signalisierungs-Fehler${code}: ${message.message || 'unbekannt'}`);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+async function acceptSignalAnswer(blob) {
+  if (!webrtc) return;
+  try {
+    setBusy(true, 'Verbindung wird hergestellt …');
+    await webrtc.acceptAnswer(blob);
+    await webrtc.waitForConnection?.({ timeoutMs: 25000 });
+    showError('handshake-error', '');
+    hideHandshake();
+  } catch (error) {
+    showError('handshake-error', error?.message || 'Antwort konnte nicht übernommen werden.');
+    console.error('[Homeworlds] Signal-Verbindung fehlgeschlagen', {
+      error: error?.message || String(error),
+      diagnostics: globalThis.__hwDiagnostics?.(),
+    });
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function sendSignalOffer({ replaced = false } = {}) {
+  if (!webrtc || offerInFlight) return;
+  offerInFlight = true;
+  try {
+    const open = webrtc.isConnected?.() === true;
+    // `replaced` with an open channel means the guest reloaded: the DataChannel
+    // still looks open, so renegotiate on the live PC instead of tearing it down
+    // (§6.1). A fresh offer builds a new PC either way.
+    signal?.beginRenegotiation();
+    const offer = open && replaced ? await webrtc.renegotiate() : await webrtc.createOffer();
+    signal?.send({ type: 'offer', blob: toSignalBlob(offer) });
+    if (open) hideHandshake();
+  } catch (error) {
+    showGate(true);
+    showError('gate-error', error?.message || 'Angebot konnte nicht gesendet werden.');
+  } finally {
+    offerInFlight = false;
+  }
+}
+
+function showSignalHandshake(title, help) {
+  showGate(false);
+  showHandshake({ title, help, link: signalRoomId ? roomLinkFor(signalRoomId) : '', reply: false, signal: true });
+}
+
+// Guest side: room in the tab state, short link out of the address bar, then the
+// room handshake (§6.2).
+async function joinViaSignal(roomId) {
+  if (missingName()) return false;
+  const block = webRtcBlockReason();
+  if (block) {
+    showError('gate-error', block);
+    return false;
+  }
+  if (!isValidRoomId(roomId)) {
+    showSignalFailure('Der Einladungs-Link ist ungültig oder unvollständig.', { fallback: false });
+    return false;
+  }
+  // A same-browser tab is already connected over BroadcastChannel: starting a
+  // WebSocket now would only produce a duplicate, second connection (§10.5).
+  if (peers.size() > 1) {
+    stopSignalling();
+    showGate(false);
+    return true;
+  }
+
+  clearSignalFailure();
+  showError('gate-error', '');
+  setBusy(true, 'Verbindung wird aufgebaut …');
+  try {
+    setResumeSkipped(false);
+    const clientId = ensureSignalClientId();
+    storeSignalSession({ roomId, clientId, role: 'guest' });
+    const { inbox } = startSignalling({ roomId, clientId, role: 'guest' });
+    const welcome = await inbox.next((message) => message.type === 'welcome', {
+      timeoutMs: SIGNAL_WELCOME_TIMEOUT_MS,
+      timeoutMessage: 'Der Signalisierungs-Server antwortet nicht. Nutze den manuellen Link.',
+    });
+    if ((welcome.peerCount ?? 0) < 2) {
+      throw new Error('Gastgeber ist nicht im Raum. Bitte den Link erneut öffnen oder den manuellen Link verwenden.');
+    }
+    const offerMessage = await inbox.next((message) => message.type === 'offer', {
+      timeoutMs: SIGNAL_OFFER_TIMEOUT_MS,
+      timeoutMessage: 'Der Gastgeber hat kein Angebot geschickt. Nutze den manuellen Link.',
+    });
+    await acceptSignalOffer(fromSignalBlob(offerMessage.blob));
+    return true;
+  } catch (error) {
+    showSignalFailure(error?.message || 'Einladung konnte nicht angenommen werden.');
+    return false;
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function acceptSignalOffer(blob) {
+  if (!blob || !blob.sdp) throw new Error('Ungültige Einladung über den Signalisierungs-Kanal.');
+  // Clear the old peer/transport before the new handshake so a reload does not
+  // reject the fresh offer (§6.2 step 5).
+  teardownWebRtc();
+  switchGame(blob.gameId || gameId);
+  setLocalRole('guest');
+  setActive(true);
+  const transport = attachWebRtc(
+    createWebRtcTransport({ role: 'guest', gameId, trickle: true, iceServers: await getIceServers() }),
+  );
+  wireSignalledWebRtc(transport);
+  const answer = await transport.createAnswer(blob);
+  // Only now is the remote description set, so buffered candidates are accepted.
+  flushPendingSignalCandidates();
+  signal?.send({ type: 'answer', blob: toSignalBlob(answer) });
+  // The gate was up for the name; the board takes over now.
+  showGate(false);
+  hideHandshake();
+  clearSignalFailure();
+}
+
+// Host: new game, new room, one offer per guest join.
+async function createGameViaSignal() {
+  if (missingName()) return;
+  const block = webRtcBlockReason();
+  if (block) {
+    showError('gate-error', block);
+    return;
+  }
+  if (!SIGNAL_URL) {
+    await createGame();
+    return;
+  }
+  if (peers.size() > 1) {
+    // BroadcastChannel already has a peer in this browser: no second socket.
+    showGate(false);
+    return;
+  }
+
+  clearSignalFailure();
+  showError('gate-error', '');
+  setBusy(true, 'Neues Spiel wird vorbereitet …');
+  try {
+    setResumeSkipped(false);
+    switchGame(newGameId(), { fresh: true });
+    setLocalRole('host');
+    setActive(true);
+    // `attachWebRtc()` runs before the offer (it wires `hub`/status), and only
+    // on the first build: a reconnect keeps the existing transport (§6.1).
+    const transport = attachWebRtc(
+      createWebRtcTransport({ role: 'host', gameId, trickle: true, iceServers: await getIceServers() }),
+    );
+    wireSignalledWebRtc(transport);
+    const roomId = createRoomId();
+    const clientId = ensureSignalClientId();
+    storeSignalSession({ roomId, clientId, role: 'host' });
+    startSignalling({ roomId, clientId, role: 'host' });
+    showSignalHandshake(
+      'Einladung teilen',
+      'Teile diesen kurzen Link. Dein Gegenüber öffnet ihn und ist dabei – nichts kopieren, keine Antwort einfügen.',
+    );
+  } catch (error) {
+    showGate(true);
+    showError('gate-error', error?.message || 'Verbindung konnte nicht aufgebaut werden.');
+  } finally {
+    setBusy(false);
+  }
+}
+
+// Resume of the *same* game (§10.4): the host opens a new room, the guest
+// rejoins the room it was in. Without `SIGNAL_URL` this is the manual flow.
+async function reconnectViaSignal() {
+  if (!SIGNAL_URL) {
+    await reconnect();
+    return;
+  }
+  if (missingName()) return;
+  const block = webRtcBlockReason();
+  if (block) {
+    showError('gate-error', block);
+    return;
+  }
+  const session = readSignalSession();
+  if (localRole === 'guest' && session?.role === 'guest' && isValidRoomId(session.roomId)) {
+    await joinViaSignal(session.roomId);
+    return;
+  }
+
+  clearSignalFailure();
+  showError('gate-error', '');
+  setResumeSkipped(false);
+  setBusy(true, 'Verbindung wird wiederhergestellt …');
+  try {
+    // Same gameId, so the saved board is kept — no `switchGame(..., { fresh })`.
+    const transport = attachWebRtc(
+      createWebRtcTransport({ role: 'host', gameId, trickle: true, iceServers: await getIceServers() }),
+    );
+    wireSignalledWebRtc(transport);
+    const roomId = createRoomId();
+    const clientId = ensureSignalClientId();
+    storeSignalSession({ roomId, clientId, role: 'host' });
+    startSignalling({ roomId, clientId, role: 'host' });
+    showSignalHandshake(
+      'Verbindung erneuern',
+      'Dieselbe Partie: Teile diesen neuen Link. Der Spielstand bleibt erhalten.',
+    );
+  } catch (error) {
+    showGate(true);
+    showError('gate-error', error?.message || 'Verbindung konnte nicht erneuert werden.');
+  } finally {
+    setBusy(false);
+  }
+}
+
+// The visible way out of every signalling failure (§6.5). Host: build a full
+// manual offer (no room id in it); guest: back to the paste-the-invite gate.
+async function useManualLinkFallback() {
+  stopSignalling();
+  clearSignalFailure();
+  storeSignalSession(null);
+  showError('gate-error', '');
+  if (localRole === 'guest') {
+    showDefaultGate();
+    showGate(true);
+    return;
+  }
+  if (missingName()) return;
+  setBusy(true, 'Manueller Link wird vorbereitet …');
+  try {
+    const transport = attachWebRtc(createWebRtcTransport({ role: 'host', gameId, iceServers: await getIceServers() }));
+    const offer = await transport.createOffer();
+    showGate(false);
+    showHandshake({
+      title: 'Einladung teilen',
+      help: 'Manueller Modus: Sende diesen Link und füge danach die Antwort unten ein.',
+      link: await linkFor(offer),
+      reply: true,
+    });
+  } catch (error) {
+    showGate(true);
+    showError('gate-error', error?.message || 'Manueller Link konnte nicht erzeugt werden.');
+  } finally {
+    setBusy(false);
+  }
+}
+
 async function joinFromText(text) {
   const blob = await decodeAnyBlob(text);
   if (!blob || !blob.sdp) {
@@ -911,12 +1500,20 @@ $('reset')?.addEventListener('click', () => {
   dispatch(buildResetMessage(doc, PEER_ID));
 });
 
-$('create-game')?.addEventListener('click', () => createGame());
-$('reconnect')?.addEventListener('click', () => reconnect());
-$('resume-reconnect')?.addEventListener('click', () => reconnect());
+$('create-game')?.addEventListener('click', () => createGameViaSignal());
+$('reconnect')?.addEventListener('click', () => reconnectViaSignal());
+$('resume-reconnect')?.addEventListener('click', () => reconnectViaSignal());
+$('gate-manual-fallback')?.addEventListener('click', () => useManualLinkFallback());
+$('manual-fallback')?.addEventListener('click', () => useManualLinkFallback());
 $('leave-game')?.addEventListener('click', () => leaveGame());
 $('join-game')?.addEventListener('click', () => joinFromText($('join-input')?.value));
 $('gate-accept-invite')?.addEventListener('click', async () => {
+  // A room invite needs no blob: the offer arrives over the signalling channel.
+  const room = ui.pendingRoom;
+  if (room) {
+    if (await joinViaSignal(room)) ui.pendingRoom = null;
+    return;
+  }
   const blob = ui.pendingInvite;
   if (!blob) return;
   if (await joinAsGuest(blob)) ui.pendingInvite = null;
@@ -996,8 +1593,29 @@ if (webRtcBlockReason()) {
 // Opening a host invite link asks the guest for a name before joining, then
 // produces the reply. A reply link is handled immediately (the host already
 // named themselves when creating the game).
+// A `?room=` invite wins over both the hash invite and the resume gate (§6.2,
+// §10.4): the room is taken into the tab state and removed from the address bar
+// *here*, long before any WebSocket connect. A reload then resumes instead of
+// joining a room that is already full.
+const roomFromUrl = clearRoomParam();
+if (roomFromUrl) storeSignalSession({ roomId: roomFromUrl, clientId: ensureSignalClientId(), role: 'guest' });
+
 const hasInvite = /#hw2?=/.test(location.hash || '');
-if (hasInvite) {
+if (roomFromUrl && SIGNAL_URL) {
+  showGate(false);
+  if (!isValidRoomId(roomFromUrl)) {
+    showDefaultGate();
+    showSignalFailure('Der Einladungs-Link ist ungültig oder unvollständig.', { fallback: false });
+  } else {
+    // No silent join: the guest enters a name first, exactly like a hash invite.
+    ui.showRoomInviteGate(roomFromUrl);
+  }
+} else if (roomFromUrl) {
+  // A room link on a page without a configured relay: say so instead of silently
+  // falling back to the manual gate.
+  showGate(true);
+  showError('gate-error', 'Einladungs-Links sind auf dieser Seite nicht aktiviert. Bitte den manuellen Link verwenden.');
+} else if (hasInvite) {
   showGate(false);
   // Decoding runs through the async codec, so answer outside the sync flow.
   (async () => {

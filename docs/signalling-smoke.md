@@ -53,6 +53,16 @@ Format:
 
 ## S5 — App-Integration
 
+- [S5] Gesamtlauf — `npm test 2>&1 | grep -E '^ℹ (tests|pass|fail)'` — `tests 239` / `pass 239` / `fail 0` (177 Alt-Tests + 24 aus S1 + 18 aus S3 + 20 aus S4 unverändert; S5 hat keine `node --test`-Dateien, Gate ist der Browser-Smoke)
+- [S5] Zwei getrennte Kontexte, leerer `SIGNAL_URL` — `create-game` → manueller Link `play.html#hw2=…` (kein `?room`), Antwort einfügen — beide Tabs „Verbunden mit … · direkt“, `signalConnected === false`, kein `signal-note`/Fallback-Knopf, `GET /signal`-Zähler unverändert (`65 → 65`)
+- [S5] Zwei getrennte Kontexte, lokaler Worker — Host `Neues Spiel erstellen` + Gast `?room=<roomId>` in getrenntem Chrome-Kontext, kein Copy-Paste — `__hwDiagnostics().signalConnected === true` in **beiden** Kontexten, `roomIdHash` in beiden gleich, `reconnectAttempts 0`, `lastSignalError null`, Status „Verbunden mit … · direkt“
+- [S5] Upgrade pro Kontext — `grep -c 'GET /signal'` vor/nach dem frischen Durchlauf — `62 → 64` (genau ein Upgrade pro Kontext, keine Reconnect-Duplikate)
+- [S5] `?room`-Cleanup — Gast-Tab direkt nach dem Öffnen des Raum-Links — `location.href = …/play.html` (Parameter vor dem WS-Connect entfernt), Gate „Einladung annehmen“
+- [S5] Worker nicht erreichbar — `SIGNAL_URL = ws://localhost:9999/signal` — Fehlerzeile „Signalisierung beendet: signalling reconnect limit reached“ nach 6 Versuchen, „Manuellen Link verwenden“ sichtbar
+- [S5] Gast-Link, Host fehlt — `?room=AAAAAAAAAAAAAAAAAAAAAA` ohne Host — „Gastgeber ist nicht im Raum …“, „Manuellen Link verwenden“ sichtbar, Raum-Parameter entfernt
+- [S5] Zwei Tabs gleicher Kontext — `play.html?game=bctest1` in zwei Tabs, danach `Neues Spiel erstellen` — BroadcastChannel verbindet („Verbunden mit HostA“, `signalConnected === false`), `GET /signal`-Zähler unverändert (`65 → 65`)
+- [S5] Diagnose kopieren — `JSON.stringify(__hwDiagnostics())` — kein SDP-Text (`v=0`/`a=candidate`), kein `ice-ufrag`, keine TURN-Credentials, Room-ID nur als `roomIdHash`; Felder `signalConnected`/`roomIdHash`/`reconnectAttempts`/`lastSignalError` vorhanden
+
 ## S6 — Reconnect
 
 ## S7 — Abnahme

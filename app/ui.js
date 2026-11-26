@@ -14,6 +14,16 @@ export function createUi({ root = document } = {}) {
   // Opening an invite link must not join silently: the guest needs a chance to
   // enter a name first, exactly like the create-game gate does.
   let pendingInvite = null;
+  // A short room link carries no blob: the offer arrives over the signalling
+  // channel, so only the room id is held until the guest accepts.
+  let pendingRoom = null;
+
+  // The "Manuellen Link verwenden" button belongs to a signalling failure. It
+  // is only meaningful while something failed, so every gate reset hides it.
+  function setGateFallback(show) {
+    const btn = $('gate-manual-fallback');
+    if (btn) btn.hidden = !show;
+  }
 
   function showGate(show) {
     const gate = $('gate');
@@ -41,6 +51,8 @@ export function createUi({ root = document } = {}) {
 
   function showInviteGate(blob) {
     pendingInvite = blob;
+    pendingRoom = null;
+    setGateFallback(false);
     const title = $('gate-title');
     if (title) title.textContent = 'Einladung annehmen';
     const help = $('gate-help');
@@ -60,6 +72,8 @@ export function createUi({ root = document } = {}) {
 
   function showDefaultGate() {
     pendingInvite = null;
+    pendingRoom = null;
+    setGateFallback(false);
     const title = $('gate-title');
     if (title) title.textContent = 'Gemeinsam spielen';
     const help = $('gate-help');
@@ -80,6 +94,8 @@ export function createUi({ root = document } = {}) {
   // "ohne Gegner weiterarbeiten" escape hatch visible.
   function showResumeGate() {
     pendingInvite = null;
+    pendingRoom = null;
+    setGateFallback(false);
     const title = $('gate-title');
     if (title) title.textContent = 'Weiterspielen';
     const help = $('gate-help');
@@ -100,6 +116,32 @@ export function createUi({ root = document } = {}) {
     showGate(true);
   }
 
+  // A `?room=` invite: the guest only needs a name, no pasted code. The room
+  // itself stays in `app.js`; this only switches the gate into "accept" mode.
+  function showRoomInviteGate(roomId) {
+    pendingInvite = null;
+    pendingRoom = roomId;
+    const title = $('gate-title');
+    if (title) title.textContent = 'Einladung annehmen';
+    const help = $('gate-help');
+    if (help) {
+      help.textContent =
+        'Du bist zu einer Partie eingeladen. Bitte gib deinen Namen ein, damit dein Gegner weiß, wer mitspielt.';
+    }
+    const actions = $('gate-actions');
+    if (actions) actions.hidden = true;
+    const resume = $('gate-resume');
+    if (resume) resume.hidden = true;
+    const accept = $('gate-accept-invite');
+    if (accept) accept.hidden = false;
+    const skip = $('gate-skip');
+    if (skip) skip.hidden = true;
+    setGateFallback(false);
+    showError('gate-error', '');
+    showGate(true);
+    $('player-name')?.focus?.();
+  }
+
   function showHandshake(config) {
     const panel = $('handshake');
     if (!panel) return;
@@ -117,6 +159,12 @@ export function createUi({ root = document } = {}) {
     if (link) link.value = config.link || '';
     const replyBox = $('reply-box');
     if (replyBox) replyBox.hidden = !config.reply;
+    // Signalling mode: a short room link (valid for two hours) instead of the
+    // invite/reply copy-paste, plus the manual way out (plan §10.3).
+    const note = $('signal-note');
+    if (note) note.hidden = !config.signal;
+    const manualActions = $('signal-actions');
+    if (manualActions) manualActions.hidden = !config.signal;
     showError('handshake-error', '');
   }
 
@@ -199,6 +247,14 @@ export function createUi({ root = document } = {}) {
     set pendingInvite(blob) {
       pendingInvite = blob;
     },
+    get pendingRoom() {
+      return pendingRoom;
+    },
+    set pendingRoom(roomId) {
+      pendingRoom = roomId;
+    },
+    showRoomInviteGate,
+    setGateFallback,
     showGate,
     showControls,
     showError,

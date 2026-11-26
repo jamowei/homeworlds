@@ -582,3 +582,12 @@
   margin-top: 0.5rem;
 }
 
+
+/* --- Signalling (plan §10.3) ------------------------------------------- */
+/* The short room link reuses the invite link field; only the validity note and
+   the manual fallback are extra. The fallback stays collapsed behind a button so
+   the primary path "share the link" is not crowded. */
+.signal-note { color: var(--muted); font-size: 0.8rem; margin: 0.45rem 0 0; }
+.signal-actions { margin-top: 0.5rem; }
+.signal-actions .btn { font-size: 0.8rem; }
+#gate-manual-fallback { margin-top: 0.6rem; font-size: 0.85rem; }

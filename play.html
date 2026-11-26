@@ -34,6 +34,8 @@
     </div>
     <button type="button" class="btn primary" id="gate-accept-invite" hidden>Einladung annehmen</button>
     <p class="gate-error" id="gate-error" hidden></p>
+    <!-- signalling fallback (plan §6.5/§10.2): visible only after a failure -->
+    <button type="button" class="btn" id="gate-manual-fallback" hidden>Manuellen Link verwenden</button>
     <button type="button" class="linklike" id="gate-skip">Ohne Gegner weiterarbeiten</button>
   </div>
 </div>
@@ -104,6 +106,10 @@
     <div class="link-row">
       <input id="handshake-link" type="text" readonly>
       <button type="button" class="btn" id="copy-link">Kopieren</button>
+    </div>
+    <p class="note signal-note" id="signal-note" hidden>Der Link ist 2 Stunden gültig.</p>
+    <div class="signal-actions" id="signal-actions" hidden>
+      <button type="button" class="btn" id="manual-fallback">Manuellen Link als Fallback</button>
     </div>
     <div id="reply-box" hidden>
       <p class="note">Füge die Antwort deines Gegenübers ein:</p>
