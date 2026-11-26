@@ -48,6 +48,9 @@ Format:
 
 ## S4 — Signaling-Client
 
+- [S4] Gesamtlauf — `npm test 2>&1 | grep -E '^ℹ (tests|pass|fail)'` — `tests 239` / `pass 239` / `fail 0` (177 Alt-Tests + 24 aus S1 + 18 aus S3 unverändert, 20 neu)
+- [S4] Neue Pfade einzeln — `node --test transport/signalling.test.js` — `tests 20` / `pass 20` / `fail 0` (Fake-WebSocket: Puffer/Cap, Reconnecting-Drop, `generation()` inkl. `beginRenegotiation()`, Backoff 1/2/4/8/15 s, Cap nach 6 Versuchen, terminale Codes ohne Retry, `4002`/`4003` mit Reconnect)
+
 ## S5 — App-Integration
 
 ## S6 — Reconnect
