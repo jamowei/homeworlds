@@ -337,8 +337,11 @@ UI:
 | `worker/index.js` | Route `/signal`, Origin-Check, Room-ID-Validierung, DO-Stub | — |
 | `worker/room.js` | `SignalRoom` Durable Object, Hibernation, Relay, Limits | — |
 | `worker/room-protocol.js` | reine Raumlogik: Rollen, max. 2, Ziel-Socket, Fehlercodes | `worker/room-protocol.test.js` |
+| `worker/relay-smoke.mjs` | Relay-Smoke gegen lokalen Worker, bewusst kein `*-test.mjs`-Name | — |
+| `worker/package-lock.json` | aus `npm install` | — |
 | `docs/cloudflare-signalling-plan.md` | dieser Plan | — |
 | `docs/signalling-runbook.md` | Session-Briefs, Gates, Befehle für die Abarbeitung | — |
+| `docs/signalling-smoke.md` | Gate-Evidenz: eine Zeile je bestandenem Gate | — |
 
 Hinweise:
 
@@ -408,9 +411,10 @@ Root-`package.json` bleibt unverändert ohne Dependencies.
   beim späteren Close kein `peer-left` auslösen.
 - `peer-joined` an Host senden, sobald Gast da ist
 - max. 2 offene Sockets; dritter bekommt `room-full` + Close `4001`
-- TTL: `setAlarm(now + 2 h)` nur beim **ersten** erfolgreichen Join; Reconnect
-  verlängert nicht (`getAlarm()` vorher prüfen). Der Link ist damit ab
-  Host-Join 2 h gültig; bei spätem Teilen entsprechend kürzer.
+- TTL: `setAlarm(now + Number(env.ROOM_TTL_SECONDS ?? 7200) * 1000)` nur beim
+  **ersten** erfolgreichen Join (Default 7200 s = 2 h); Reconnect verlängert
+  nicht (`getAlarm()` vorher prüfen). Der Link ist damit ab Host-Join 2 h
+  gültig; bei spätem Teilen entsprechend kürzer.
 - Alarm feuert: `room-expired` (`4004`) an alle Sockets, dann Close. Nur
   Signaling endet; ein bestehender DataChannel darf weiterlaufen.
 - `webSocketClose` beantwortet den Close (`ws.close(code, reason)`) oder nutzt
@@ -439,6 +443,7 @@ new_sqlite_classes = ["SignalRoom"]
 [vars]
 ALLOWED_ORIGINS = "http://localhost:8000,https://homeworlds.example"
 ALLOW_MISSING_ORIGIN = "0" # nur lokal/dev auf "1" setzen (Node-Testclients)
+ROOM_TTL_SECONDS = "7200" # S6 setzt für den Smoke kurz 60
 ```
 
 Hinweis: Free-Plan kann nur SQLite-backed Durable Objects.
@@ -493,7 +498,7 @@ Verantwortung:
 - WebSocket aufbauen
 - JSON senden/empfangen
 - Backoff und Reconnect
-- Ping
+- Ping (optional/nicht in v1)
 - keine WebRTC-Logik
 
 ### 9.3 Trickle in `transport/webrtc.js`
@@ -581,9 +586,10 @@ Ohne Signaling:
 - Same-Browser-Tabs verbinden weiterhin ohne Worker; erkennt die App vor dem
   WS-Connect bereits einen BC-Peer, wird kein Signaling gestartet
 - Der BC meldet `available` synchron, lange bevor ein Peer registriert ist.
-  Der Check lautet deshalb `peers.size > 0` unmittelbar vor dem WS-Connect,
-  nicht „BC verfügbar“. Das Rest-Race (Tab joint vor dem `hello`) ist
-  akzeptiert und endet in der `4006`-Meldung.
+  Der Check lautet deshalb `peers.size() > 1` (die Registry enthält `self`,
+  `transport/peers.js:8`) unmittelbar vor dem WS-Connect, nicht „BC
+  verfügbar“. Das Rest-Race (Tab joint vor dem `hello`) ist akzeptiert und
+  endet in der `4006`-Meldung.
 - Resume-Gate schließt sich automatisch, wenn BroadcastChannel verbindet
 
 ## 11. Sicherheit und Datenschutz
@@ -748,7 +754,7 @@ Hibernation:
 
 - [ ] `transport/signalling.js`
 - [ ] Fake-WS-Tests
-- [ ] Backoff/Ping
+- [ ] Backoff/Ping (Ping optional/nicht in v1)
 - [ ] `npm test` grün
 
 ### Phase 5 — App-Integration
@@ -770,7 +776,7 @@ Hibernation:
 - [ ] Peer-Registry-Race beim Reload (alten Peer vor neuem Offer räumen)
 - [ ] Puffer-Cap und `generation()` inkl. Renegotiation
 - [ ] Test: Reload-Race, Tab-Duplikat, terminale Codes
-- [ ] Browser-Smoke (DevTools → Network → Offline, Tab duplizieren)
+- [ ] Browser-Smoke (DevTools → Network → Offline, oder `wrangler dev` stoppen — gleichwertig, Tab duplizieren)
 
 ### Phase 7 — Doku und Deployment
 
@@ -785,7 +791,8 @@ Hibernation:
 - `npm test` grün; Root-`package.json` ohne neue Dependencies
 - Ohne `SIGNAL_URL`: exakt bisheriger manueller Flow
 - Mit Worker lokal: zwei isolierte Chrome-Kontexte verbinden ohne Copy-Paste
-- Verbindung nach „Annehmen“ im LAN unter 3 Sekunden
+- Verbindung nach „Annehmen“ im LAN unter 3 Sekunden (nur im Deploy-/LAN-Lauf
+  messbar, kein Session-Gate)
 - Worker aus: sichtbarer Fehler + funktionierender manueller Fallback
 - Host-Reload: Resume-Gate, neuer Raum; Gast-Reload: gleicher Raum, genau ein
   Merge-Sync, kein `reject`

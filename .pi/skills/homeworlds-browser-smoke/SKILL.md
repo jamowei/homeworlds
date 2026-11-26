@@ -9,7 +9,9 @@ description: "Manueller Smoke-Test des Spielbretts im Browser - Server starten, 
 `python3 -m http.server 8000` im Repo-Root starten, dann `http://localhost:8000/play.html`.
 
 ## Browser
-`chrome-devtools`-MCP (einziger Browser-MCP in `.mcp.json`): `new_page` → `evaluate_script` → `list_console_messages`. Auf `[Homeworlds WebRTC]` filtern.
+`chrome-devtools`-MCP (in `.mcp.json`; für zwei isolierte Kontexte zusätzlich `chrome-devtools-2`): `new_page` → `evaluate_script` → `list_console_messages`. Auf `[Homeworlds WebRTC]` filtern.
+
+Signalling-Gate: zwei MCP-Server `chrome-devtools` / `chrome-devtools-2`, je ein Tab pro Server (beide `--isolated`, also getrennte Chrome-Kontexte). Zwei Tabs im selben Kontext üben nur den BroadcastChannel-Pfad und sind für dieses Gate ungültig.
 
 ## Checks
 1. Seite lädt ohne Konsolenfehler, Board und Bank sichtbar.

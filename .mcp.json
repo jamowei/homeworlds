@@ -3,6 +3,10 @@
     "chrome-devtools": {
       "command": "npx",
       "args": ["-y", "chrome-devtools-mcp@1.14.0", "--no-usage-statistics", "--headless", "--isolated"]
+    },
+    "chrome-devtools-2": {
+      "command": "npx",
+      "args": ["-y", "chrome-devtools-mcp@1.14.0", "--no-usage-statistics", "--headless", "--isolated"]
     }
   }
 }
