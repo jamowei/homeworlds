@@ -42,6 +42,10 @@ Format:
 
 ## S3 — Trickle-Transport
 
+- [S3] Gesamtlauf — `npm test 2>&1 | grep -E '^ℹ (tests|pass|fail)'` — `tests 219` / `pass 219` / `fail 0` (177 Alt-Tests + 24 aus S1 unverändert, 18 neu)
+- [S3] Neue Pfade einzeln — `node --test transport/ice-queue.test.js transport/webrtc.test.js` — beide Dateien melden: `tests 38` / `pass 38` / `fail 0`
+- [S3] Manueller Link-Handshake unverändert — zwei isolierte Tabs, Copy-Paste von Einladung und Antwort — Statuszeile in beiden Tabs „Verbunden mit Gast · direkt“, Board-Zug `yellow-small-1` in beiden auf dem Brett (gespiegelte Koordinaten), keine Konsolenfehler
+
 ## S4 — Signaling-Client
 
 ## S5 — App-Integration

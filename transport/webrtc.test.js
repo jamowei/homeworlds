@@ -171,7 +171,7 @@ test('summariseConnectionStats recognises a direct and a relayed path', () => {
       ['l', { id: 'l', type: 'local-candidate', candidateType: localType, protocol: 'udp' }],
       ['r', { id: 'r', type: 'remote-candidate', candidateType: remoteType, protocol: 'udp' }],
     ]);
-    return { forEach: (fn) => entries.forEach(fn) };
+    return { values: () => entries.values() };
   };
 
   assert.equal(summariseConnectionStats(makeReport('srflx', 'srflx')).path, 'direct');
@@ -250,4 +250,239 @@ test('an unreachable TURN server does not stall a working STUN invite', async ()
   assert.equal(gathering.hasRelay, false);
   assert.equal(gathering.hasReflexive, true);
   assert.ok(Date.now() - started < 2000, 'must use the relay grace period, not the hard timeout');
+});
+
+// --- Trickle-ICE and renegotiation ---------------------------------------
+//
+// These tests run in Node, where no real RTCPeerConnection exists. A minimal
+// fake captures what the transport does with the connection instance.
+
+const fakeCandidate = (id) => ({
+  candidate: `candidate:${id} 1 udp 1 10.0.0.1 5000 typ host`,
+  sdpMid: '0',
+  sdpMLineIndex: 0,
+  toJSON() {
+    return { candidate: this.candidate, sdpMid: this.sdpMid, sdpMLineIndex: this.sdpMLineIndex };
+  },
+});
+
+function fakeDataChannel() {
+  return { readyState: 'connecting', send() {}, close() {}, addEventListener() {}, removeEventListener() {} };
+}
+
+function installFakeWebRtc() {
+  const instances = [];
+  class FakePeerConnection {
+    constructor() {
+      this.connectionState = 'new';
+      this.iceConnectionState = 'new';
+      this.iceGatheringState = 'complete';
+      this.signalingState = 'stable';
+      this.localDescription = null;
+      this.remoteDescription = null;
+      this.channels = 0;
+      this.addedCandidates = [];
+      instances.push(this);
+    }
+    createDataChannel() {
+      this.channels += 1;
+      return fakeDataChannel();
+    }
+    async createOffer() {
+      return { type: 'offer', sdp: 'v=0\r\na=ice-ufrag:local1\r\n' };
+    }
+    async createAnswer() {
+      return { type: 'answer', sdp: 'v=0\r\na=ice-ufrag:local1\r\n' };
+    }
+    async setLocalDescription(description) {
+      this.localDescription = {
+        type: description.type,
+        sdp: description.sdp,
+        toJSON() {
+          return { type: description.type, sdp: description.sdp };
+        },
+      };
+    }
+    async setRemoteDescription(description) {
+      this.remoteDescription = description;
+    }
+    async addIceCandidate(candidate) {
+      this.addedCandidates.push(candidate);
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    close() {
+      this.connectionState = 'closed';
+    }
+  }
+  globalThis.RTCPeerConnection = FakePeerConnection;
+  return { instances, restore: () => delete globalThis.RTCPeerConnection };
+}
+
+const answerSdp = (ufrag) => ({ type: 'answer', sdp: `v=0\r\na=ice-ufrag:${ufrag}\r\n` });
+
+test('the default (trickle: false) path never calls onCandidate and still records gathering', async () => {
+  const fake = installFakeWebRtc();
+  try {
+    const seen = [];
+    const transport = createWebRtcTransport({ role: 'host', gameId: 'g' });
+    transport.setHandlers({ onCandidate: (candidate) => seen.push(candidate) });
+    const blob = await transport.createOffer();
+    assert.equal(blob.role, 'host');
+    fake.instances[0].onicecandidate({ candidate: fakeCandidate(1) });
+    assert.deepEqual(seen, [], 'manual path must not trickle');
+    assert.equal(transport.getDiagnostics().trickle, false);
+    assert.equal(transport.getDiagnostics().gathering?.reason, 'complete');
+    transport.close();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('trickle: true does not block on gathering and reports candidates with their ufrag', async () => {
+  const fake = installFakeWebRtc();
+  try {
+    const seen = [];
+    const transport = createWebRtcTransport({ role: 'host', gameId: 'g', trickle: true });
+    transport.setHandlers({ onCandidate: (candidate, ufrag) => seen.push({ candidate, ufrag }) });
+    const started = Date.now();
+    const blob = await transport.createOffer();
+    assert.ok(Date.now() - started < 500, 'the offer must not wait for ICE gathering');
+    assert.equal(blob.role, 'host');
+    assert.equal(transport.getDiagnostics().trickle, true);
+
+    const pc = fake.instances[0];
+    pc.onicecandidate({ candidate: fakeCandidate(1) });
+    pc.onicecandidate({ candidate: null });
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0].candidate.candidate.includes('candidate:1'), true);
+    assert.equal(seen[0].ufrag, 'local1');
+    assert.equal(seen[1].candidate, null, 'null candidate is the end-of-candidates marker');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(transport.getDiagnostics().gathering?.reason, 'complete');
+    transport.close();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('trickle + TURN still records the gathering report, so the relay warning survives', async () => {
+  const fake = installFakeWebRtc();
+  try {
+    const transport = createWebRtcTransport({
+      role: 'host',
+      gameId: 'g',
+      trickle: true,
+      iceServers: [{ urls: 'turn:relay.example:80', username: 'u', credential: 'c' }],
+    });
+    const started = Date.now();
+    await transport.createOffer();
+    assert.ok(Date.now() - started < 500, 'must not wait for the relay candidate');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const diagnostics = transport.getDiagnostics();
+    assert.equal(diagnostics.trickle, true);
+    assert.ok(diagnostics.gathering, 'the requireRelay report is still collected');
+    assert.equal(diagnostics.gathering.hasRelay, false, 'the warning condition is visible');
+    transport.close();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('addIceCandidates buffers until the remote description and drops stale ufrags', async () => {
+  const fake = installFakeWebRtc();
+  try {
+    const transport = createWebRtcTransport({ role: 'host', gameId: 'g', trickle: true });
+    await transport.createOffer();
+    const pc = fake.instances[0];
+    const early = transport.addIceCandidates([fakeCandidate(1)], 'remote-a');
+    assert.equal(early.buffered, true);
+    assert.equal(pc.addedCandidates.length, 0, 'nothing is applied before the remote description');
+
+    await transport.acceptAnswer({ role: 'guest', gameId: 'g', sdp: answerSdp('remote-a') });
+    assert.deepEqual(
+      pc.addedCandidates.map((candidate) => candidate.candidate.includes('candidate:1')),
+      [true],
+    );
+
+    const stale = transport.addIceCandidates([fakeCandidate(2)], 'remote-old');
+    assert.equal(stale.accepted, false);
+    assert.equal(pc.addedCandidates.length, 1);
+    transport.close();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('renegotiate() reuses the peer connection and never opens a second data channel', async () => {
+  const fake = installFakeWebRtc();
+  try {
+    const transport = createWebRtcTransport({ role: 'host', gameId: 'g', trickle: true });
+    await transport.createOffer();
+    const pc = fake.instances[0];
+    pc.connectionState = 'connected';
+    await transport.acceptAnswer({ role: 'guest', gameId: 'g', sdp: answerSdp('remote-a') });
+    assert.equal(transport.getDiagnostics().answered, true);
+
+    const blob = await transport.renegotiate();
+    assert.equal(fake.instances.length, 1, 'same RTCPeerConnection instance');
+    assert.equal(pc.channels, 1, 'no second data channel');
+    assert.equal(blob.role, 'host');
+    assert.match(blob.sdp.sdp, /a=ice-ufrag:local1/);
+    assert.equal(transport.getDiagnostics().answered, false, 'answered is reset for the new answer');
+    transport.close();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('renegotiate() refuses a failed connection, so the caller rebuilds', async () => {
+  const fake = installFakeWebRtc();
+  try {
+    const transport = createWebRtcTransport({ role: 'host', gameId: 'g', trickle: true });
+    await transport.createOffer();
+    fake.instances[0].connectionState = 'failed';
+    await assert.rejects(() => transport.renegotiate(), /bestehende Verbindung/);
+    transport.close();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('renegotiate() refuses while a negotiation is still running', async () => {
+  const fake = installFakeWebRtc();
+  try {
+    const transport = createWebRtcTransport({ role: 'host', gameId: 'g', trickle: true });
+    await transport.createOffer();
+    fake.instances[0].signalingState = 'have-local-offer';
+    await assert.rejects(() => transport.renegotiate(), /Aushandlung/);
+    transport.close();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('the guest answers a renegotiation on the existing peer connection', async () => {
+  const fake = installFakeWebRtc();
+  try {
+    const transport = createWebRtcTransport({ role: 'guest', gameId: 'g', trickle: true });
+    await transport.createAnswer({ role: 'host', gameId: 'g', sdp: { type: 'offer', sdp: 'v=0\r\na=ice-ufrag:host1\r\n' } });
+    const answer = await transport.acceptRenegotiation({
+      role: 'host',
+      gameId: 'g',
+      sdp: { type: 'offer', sdp: 'v=0\r\na=ice-ufrag:host2\r\n' },
+    });
+    assert.equal(fake.instances.length, 1, 'same RTCPeerConnection instance');
+    assert.equal(answer.role, 'guest');
+    assert.match(answer.sdp.sdp, /a=ice-ufrag:local1/);
+    assert.equal(transport.getDiagnostics().remoteCandidates.count, 0);
+    transport.close();
+  } finally {
+    fake.restore();
+  }
+});
+
+test('acceptRenegotiation() without an existing connection fails clearly', async () => {
+  const transport = createWebRtcTransport({ role: 'guest', gameId: 'g', trickle: true });
+  await assert.rejects(() => transport.acceptRenegotiation({ sdp: {} }), /WebRTC|bestehende Verbindung/);
 });

@@ -20,6 +20,8 @@
 // candidate pair (direct vs. relay). A failure also prints a one-line JSON
 // report that can be copied into a bug report.
 
+import { createIceQueue, parseUfrag } from './ice-queue.js';
+
 export const DEFAULT_ICE_SERVERS = Object.freeze([
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
@@ -144,7 +146,8 @@ export function candidateSummary(sdp) {
     count += 1;
     types[type] = (types[type] || 0) + 1;
     if (protocol) {
-      const list = protocols[type] || (protocols[type] = []);
+      if (!protocols[type]) protocols[type] = [];
+      const list = protocols[type];
       if (!list.includes(protocol)) list.push(protocol);
     }
   }
@@ -174,11 +177,11 @@ function hasTurnServers(servers) {
 // `path` is 'relay' when either side is a TURN relay candidate, otherwise
 // 'direct' (host/srflx/prflx). Works with an RTCStatsReport (it has forEach).
 export function summariseConnectionStats(report) {
-  if (!report || typeof report.forEach !== 'function') return null;
+  if (!report || typeof report.values !== 'function') return null;
   const byId = new Map();
-  report.forEach((entry) => {
+  for (const entry of report.values()) {
     if (entry && typeof entry === 'object' && entry.id) byId.set(entry.id, entry);
-  });
+  }
 
   let pair = null;
   for (const entry of byId.values()) {
@@ -210,6 +213,9 @@ export function summariseConnectionStats(report) {
   const localType = local?.candidateType || null;
   const remoteType = remote?.candidateType || null;
   const relay = localType === 'relay' || remoteType === 'relay';
+  let summary = 'direkt';
+  if (relay) summary = 'über TURN-Relay';
+  else if (localType && remoteType) summary = `direkt (${localType} → ${remoteType})`;
   return {
     path: relay ? 'relay' : 'direct',
     localType,
@@ -218,11 +224,7 @@ export function summariseConnectionStats(report) {
     state: pair.state || null,
     bytesSent: pair.bytesSent,
     bytesReceived: pair.bytesReceived,
-    summary: relay
-      ? 'über TURN-Relay'
-      : localType && remoteType
-        ? `direkt (${localType} → ${remoteType})`
-        : 'direkt',
+    summary,
   };
 }
 
@@ -329,10 +331,16 @@ export function createWebRtcTransport(options = {}) {
   // A configured relay is only useful if it produced a candidate; wait for one
   // before freezing the SDP.
   const gatherRequiresRelay = hasTurnServers(iceServers);
+  // Trickle-ICE is opt-in: the default path below still freezes the SDP after
+  // gathering, so the manual invite/answer flow is unchanged.
+  const trickle = options.trickle === true;
+  const iceQueue = createIceQueue();
 
   let onMessage = null;
   let onStatus = null;
   let onError = null;
+  let onCandidate = null;
+  let gathering = null;
   let pc = null;
   let channel = null;
   let closed = false;
@@ -391,7 +399,63 @@ export function createWebRtcTransport(options = {}) {
       remoteCandidates: candidateSummary(pc?.remoteDescription?.sdp),
       iceErrors: [...iceErrors],
       path: selectedPath,
+      trickle,
+      gathering,
     };
+  }
+
+  function serialiseCandidate(candidate) {
+    if (candidate && typeof candidate.toJSON === 'function') return candidate.toJSON();
+    if (!candidate) return null;
+    return {
+      candidate: candidate.candidate,
+      sdpMid: candidate.sdpMid,
+      sdpMLineIndex: candidate.sdpMLineIndex,
+    };
+  }
+
+  function applyCandidates(candidates) {
+    if (!candidates.length) return;
+    if (!pc) {
+      logWarn('ICE-Kandidaten ohne PeerConnection verworfen.', { count: candidates.length });
+      return;
+    }
+    for (const candidate of candidates) {
+      const init = serialiseCandidate(candidate) || candidate;
+      try {
+        Promise.resolve(pc.addIceCandidate(init)).catch((error) => {
+          logWarn('ICE-Kandidat konnte nicht übernommen werden.', { error: String(error) });
+        });
+      } catch (error) {
+        logWarn('ICE-Kandidat konnte nicht übernommen werden.', { error: String(error) });
+      }
+    }
+  }
+
+  // The remote description names the SDP generation. Release the candidates
+  // buffered for it and drop every older generation.
+  function adoptRemoteUfrag() {
+    const ufrag = parseUfrag(pc?.remoteDescription?.sdp);
+    applyCandidates(iceQueue.setRemoteUfrag(ufrag));
+    return ufrag;
+  }
+
+  function addIceCandidates(candidates, ufrag) {
+    const result = iceQueue.add(candidates, ufrag);
+    if (result.accepted) applyCandidates(result.candidates);
+    return result;
+  }
+
+  // With trickle enabled the gathering report is collected in the background:
+  // the invite must not wait for it, but the `requireRelay` warning still needs
+  // its data (plan §9.3).
+  function startGathering(label) {
+    const promise = waitForIceGathering(pc, { requireRelay: gatherRequiresRelay }).then((report) => {
+      gathering = report;
+      logGathering(label, report, gatherRequiresRelay);
+      return report;
+    });
+    return promise;
   }
 
   async function describeSelectedPath(connection) {
@@ -457,13 +521,17 @@ export function createWebRtcTransport(options = {}) {
     };
     connection.onicecandidate = (event) => {
       const candidate = event?.candidate;
-      if (!candidate) return;
+      if (!candidate) {
+        if (trickle) onCandidate?.(null, parseUfrag(connection.localDescription?.sdp));
+        return;
+      }
       console.debug(LOG_PREFIX, 'ICE-Kandidat', {
         type: candidate.type,
         protocol: candidate.protocol,
         address: candidate.address,
         port: candidate.port,
       });
+      if (trickle) onCandidate?.(serialiseCandidate(candidate), parseUfrag(connection.localDescription?.sdp));
     };
     // This is the callback the browser uses for failed STUN/TURN requests. It
     // used to be swallowed, which is why the console stayed empty on a network
@@ -486,14 +554,22 @@ export function createWebRtcTransport(options = {}) {
     if (!supported) throw new Error('WebRTC wird von diesem Browser nicht unterstützt.');
     iceErrors = [];
     selectedPath = null;
+    gathering = null;
+    iceQueue.reset();
     logInfo('Erzeuge Angebot …', { iceServers: iceServerSummary(iceServers) });
     pc = new RTCPeerConnection({ iceServers });
     wireConnection(pc);
     attachChannel(pc.createDataChannel('board'));
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    const gathering = await waitForIceGathering(pc, { requireRelay: gatherRequiresRelay });
-    logGathering('Angebot', gathering, gatherRequiresRelay);
+    if (trickle) {
+      startGathering('Angebot');
+      emitStatus('waiting');
+      return { v: 1, role: 'host', gameId: options.gameId || 'local', sdp: pc.localDescription.toJSON() };
+    }
+    const report = await waitForIceGathering(pc, { requireRelay: gatherRequiresRelay });
+    gathering = report;
+    logGathering('Angebot', report, gatherRequiresRelay);
     emitStatus('waiting');
     return { v: 1, role: 'host', gameId: options.gameId || 'local', sdp: pc.localDescription.toJSON() };
   }
@@ -519,6 +595,7 @@ export function createWebRtcTransport(options = {}) {
     }
     logInfo('Übernehme Antwort …', { remoteCandidates: candidateSummary(blob?.sdp?.sdp) });
     await pc.setRemoteDescription(blob.sdp);
+    adoptRemoteUfrag();
     answered = true;
     emitStatus('waiting');
   }
@@ -528,6 +605,8 @@ export function createWebRtcTransport(options = {}) {
     if (!offerBlob || !offerBlob.sdp) throw new Error('Ungültige Einladung.');
     iceErrors = [];
     selectedPath = null;
+    gathering = null;
+    iceQueue.reset();
     logInfo('Erzeuge Antwort …', {
       iceServers: iceServerSummary(iceServers),
       remoteCandidates: candidateSummary(offerBlob?.sdp?.sdp),
@@ -536,12 +615,76 @@ export function createWebRtcTransport(options = {}) {
     wireConnection(pc);
     pc.ondatachannel = (event) => attachChannel(event.channel);
     await pc.setRemoteDescription(offerBlob.sdp);
+    adoptRemoteUfrag();
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    const gathering = await waitForIceGathering(pc, { requireRelay: gatherRequiresRelay });
-    logGathering('Antwort', gathering, gatherRequiresRelay);
+    if (trickle) {
+      startGathering('Antwort');
+      emitStatus('waiting');
+      return { v: 1, role: 'guest', gameId: offerBlob.gameId || 'local', sdp: pc.localDescription.toJSON() };
+    }
+    const report = await waitForIceGathering(pc, { requireRelay: gatherRequiresRelay });
+    gathering = report;
+    logGathering('Antwort', report, gatherRequiresRelay);
     emitStatus('waiting');
     return { v: 1, role: 'guest', gameId: offerBlob.gameId || 'local', sdp: pc.localDescription.toJSON() };
+  }
+
+  // Renegotiation on the *existing* peer connection: new offer, no second
+  // `RTCPeerConnection` and no second data channel. `answered` is reset because
+  // the guest's fresh answer is not the already-consumed manual one.
+  async function renegotiate() {
+    if (!supported) throw new Error('WebRTC wird von diesem Browser nicht unterstützt.');
+    if (!pc) throw new Error('Keine bestehende Verbindung für die Renegotiation.');
+    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+      throw new Error(
+        'Die bestehende Verbindung ist beendet. Baue über „Verbindung erneuern“ eine neue Verbindung auf.',
+      );
+    }
+    if (pc.signalingState !== 'stable') {
+      throw new Error(
+        'Eine laufende Aushandlung ist noch nicht abgeschlossen. Warte, bis die Verbindung steht, bevor du sie erneuerst.',
+      );
+    }
+    logInfo('Renegotiation auf der bestehenden Verbindung …');
+    answered = false;
+    iceErrors = [];
+    gathering = null;
+    iceQueue.reset();
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    if (trickle) {
+      startGathering('Renegotiation');
+    } else {
+      const report = await waitForIceGathering(pc, { requireRelay: gatherRequiresRelay });
+      gathering = report;
+      logGathering('Renegotiation', report, gatherRequiresRelay);
+    }
+    return { v: 1, role: 'host', gameId: options.gameId || 'local', sdp: pc.localDescription.toJSON() };
+  }
+
+  // Guest side of a renegotiation: answer on the same peer connection.
+  // `createAnswer()` builds a new PC and therefore must not be used here.
+  async function acceptRenegotiation(blob) {
+    if (!supported) throw new Error('WebRTC wird von diesem Browser nicht unterstützt.');
+    if (!pc) throw new Error('Keine bestehende Verbindung für die Renegotiation.');
+    if (!blob || !blob.sdp) throw new Error('Ungültige Renegotiation.');
+    logInfo('Übernehme Renegotiation …', { remoteCandidates: candidateSummary(blob?.sdp?.sdp) });
+    iceErrors = [];
+    gathering = null;
+    await pc.setRemoteDescription(blob.sdp);
+    // Switching the ufrag drops candidates buffered for the old SDP generation.
+    adoptRemoteUfrag();
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    if (trickle) {
+      startGathering('Renegotiation-Antwort');
+    } else {
+      const report = await waitForIceGathering(pc, { requireRelay: gatherRequiresRelay });
+      gathering = report;
+      logGathering('Renegotiation-Antwort', report, gatherRequiresRelay);
+    }
+    return { v: 1, role: 'guest', gameId: blob.gameId || options.gameId || 'local', sdp: pc.localDescription.toJSON() };
   }
 
   // Resolve once the data channel is open; reject on a terminal failure or a
@@ -624,6 +767,7 @@ export function createWebRtcTransport(options = {}) {
       if ('onMessage' in handlers) onMessage = handlers.onMessage || null;
       if ('onStatus' in handlers) onStatus = handlers.onStatus || null;
       if ('onError' in handlers) onError = handlers.onError || null;
+      if ('onCandidate' in handlers) onCandidate = handlers.onCandidate || null;
     },
     start() {
       if (!supported) emitStatus('unavailable');
@@ -644,11 +788,15 @@ export function createWebRtcTransport(options = {}) {
     createOffer,
     acceptAnswer,
     createAnswer,
+    renegotiate,
+    acceptRenegotiation,
+    addIceCandidates,
     waitForConnection,
     close() {
       if (closed) return;
       closed = true;
       queue.length = 0;
+      iceQueue.reset();
       try {
         channel?.close();
       } catch {
