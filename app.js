@@ -37,13 +37,32 @@ const NAME_KEY = 'hw-name';
 // create/join gate is shown on load, so "Spiel verlassen" can bring it back
 // without the player clearing storage by hand.
 const ACTIVE_KEY = 'hw-active';
+// Per-tab: the player already chose "ohne Gegner weiterarbeiten" for this saved
+// game, so a reload should not put the resume gate in front of the board again.
+const RESUME_SKIP_KEY = 'hw-resume-skip';
+
+function resumeSkipped() {
+  try {
+    return sessionStorage.getItem(RESUME_SKIP_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+function setResumeSkipped(skipped) {
+  try {
+    if (skipped) sessionStorage.setItem(RESUME_SKIP_KEY, '1');
+    else sessionStorage.removeItem(RESUME_SKIP_KEY);
+  } catch {
+    /* sessionStorage can be unavailable; the gate just appears again */
+  }
+}
 
 // A per-session peer id: it is the last-write-wins tiebreak between two peers.
 const PEER_ID = (globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)).slice(0, 12);
 
 const ui = createUi();
 // Panel DOM lives in `app/ui.js`; these aliases keep the call sites below short.
-const { showGate, showControls, showError, showInviteGate, showDefaultGate, showHandshake, hideHandshake, setBusy, nextPaint } = ui;
+const { showGate, showControls, showError, showInviteGate, showDefaultGate, showResumeGate, showHandshake, hideHandshake, setBusy, nextPaint } = ui;
 const $ = ui.$;
 const svg = $('board');
 const bankSvg = $('bank');
@@ -145,6 +164,9 @@ let doc = restored || createDocument(gameId);
 // parameter is an explicit request to open that game.
 const storedActive = store.getPreference(ACTIVE_KEY);
 const isActive = requestedGameId ? true : storedActive === null ? !!restored : storedActive === '1';
+// True while the "Weiterspielen" gate is up. A peer that connects (WebRTC or a
+// second tab over BroadcastChannel) closes it without the player having to.
+let resumeGateShown = false;
 
 const renderer = createRenderer(svg, {
   bankSvg,
@@ -265,6 +287,10 @@ function currentStatus() {
 function updateStatus() {
   if (!statusEl) return;
   const state = currentStatus();
+  if (state === 'connected' && resumeGateShown) {
+    resumeGateShown = false;
+    showGate(false);
+  }
   statusEl.dataset.state = state;
   statusEl.textContent = statusText(state, { opponentName, connectionPath });
 }
@@ -291,6 +317,10 @@ function recordConnectionPath(transport, attempt = 0) {
 }
 
 function onConnected(transport) {
+  // Only a finished peer handshake makes the invite hash single-use. The
+  // BroadcastChannel transport reports `available` immediately on load; clearing
+  // there would throw away the invite before the guest has answered it.
+  if (transport?.kind === 'webrtc') clearInviteHash();
   hideHandshake();
   recordConnectionPath(transport);
   // One hello + one document sync per connection. A peer that hears our hello
@@ -452,6 +482,20 @@ function missingName() {
 function baseUrl() {
   return location.origin + location.pathname + location.search;
 }
+
+// An invite/reply hash in the address bar is single-use: once the handshake is
+// complete (or the link turned out to be stale), drop it. Otherwise a reload
+// re-runs the old offer and silently replaces the working transport with a new
+// answer nobody picks up — which looks exactly like "verbindet manchmal nicht".
+function clearInviteHash() {
+  if (!location.hash) return;
+  try {
+    history.replaceState(null, '', location.pathname + location.search);
+  } catch {
+    /* history is not available (e.g. some file:// setups): the reload guard
+       below still handles a stale reply */
+  }
+}
 async function linkFor(blob) {
   return baseUrl() + (await encodeFragment(blob));
 }
@@ -574,6 +618,8 @@ function leaveGame() {
   hideHandshake();
   const joinInput = $('join-input');
   if (joinInput) joinInput.value = '';
+  resumeGateShown = false;
+  setResumeSkipped(false);
   showDefaultGate();
   showError('gate-error', '');
   showGate(true);
@@ -593,6 +639,7 @@ async function reconnect() {
     return;
   }
   showError('gate-error', '');
+  setResumeSkipped(false);
   setBusy(true, 'Neue Einladung wird vorbereitet …');
   try {
     const transport = attachWebRtc(createWebRtcTransport({ role: 'host', gameId, iceServers: await getIceServers() }));
@@ -623,6 +670,7 @@ async function createGame() {
   showError('gate-error', '');
   setBusy(true, 'Neues Spiel wird vorbereitet …');
   try {
+    setResumeSkipped(false);
     switchGame(newGameId(), { fresh: true });
     setLocalRole('host');
     setActive(true);
@@ -652,6 +700,7 @@ async function joinAsGuest(offerBlob) {
   }
   setBusy(true, 'Einladung wird verarbeitet …');
   try {
+    setResumeSkipped(false);
     switchGame(offerBlob.gameId);
     setLocalRole('guest');
     setActive(true);
@@ -674,41 +723,60 @@ async function joinAsGuest(offerBlob) {
   }
 }
 
+// A double click on „Übernehmen“ used to run two setRemoteDescription calls:
+// the second one fails and paints an error over a connection that just worked.
+let replyInFlight = false;
+
 async function acceptReplyText(text) {
-  const block = webRtcBlockReason();
-  if (block) {
-    showError('handshake-error', block);
-    return;
-  }
-  const blob = await decodeAnyBlob(text);
-  if (!blob) {
-    showError('handshake-error', 'Das ist kein gültiger Antwort-Code.');
-    return;
-  }
-  if (!webrtc) {
-    showError('handshake-error', 'Keine offene Einladung. Erstelle zuerst ein neues Spiel.');
-    return;
-  }
-  showError('handshake-error', '');
-  setBusy(true, 'Verbindung wird hergestellt …');
-  // Let the browser paint the spinner before the (possibly multi-second) wait.
-  await nextPaint();
+  if (replyInFlight) return false;
+  replyInFlight = true;
   try {
-    await webrtc.acceptAnswer(blob);
-    // Keep the spinner up until ICE/DTLS actually connected (or failed with a
-    // readable reason). Without this, the panel looked frozen while the
-    // connection attempt ran in the background.
-    await webrtc.waitForConnection?.({ timeoutMs: 25000 });
+    const block = webRtcBlockReason();
+    if (block) {
+      showError('handshake-error', block);
+      return false;
+    }
+    const blob = await decodeAnyBlob(text);
+    if (!blob) {
+      showError('handshake-error', 'Das ist kein gültiger Antwort-Code.');
+      showError('gate-error', 'Das ist kein gültiger Antwort-Code.');
+      return false;
+    }
+    if (!webrtc) {
+      // Reopening an old reply link: the offer that belonged to it is gone, so
+      // say that in the gate instead of leaving a hidden panel with the error.
+      clearInviteHash();
+      showDefaultGate();
+      showGate(true);
+      showError('gate-error', 'Keine offene Einladung. Erstelle zuerst ein neues Spiel.');
+      return false;
+    }
     showError('handshake-error', '');
-  } catch (error) {
-    showError('handshake-error', error?.message || 'Antwort konnte nicht übernommen werden.');
-    // Keep the full object in the console as well, for a copyable diagnosis.
-    console.error('[Homeworlds] Verbindungsaufbau fehlgeschlagen', {
-      error: error?.message || String(error),
-      diagnostics: globalThis.__hwDiagnostics?.(),
-    });
+    setBusy(true, 'Verbindung wird hergestellt …');
+    // Let the browser paint the spinner before the (possibly multi-second) wait.
+    await nextPaint();
+    try {
+      await webrtc.acceptAnswer(blob);
+      // Keep the spinner up until ICE/DTLS actually connected (or failed with a
+      // readable reason). Without this, the panel looked frozen while the
+      // connection attempt ran in the background.
+      await webrtc.waitForConnection?.({ timeoutMs: 25000 });
+      showError('handshake-error', '');
+      clearInviteHash();
+      return true;
+    } catch (error) {
+      showError('handshake-error', error?.message || 'Antwort konnte nicht übernommen werden.');
+      // Keep the full object in the console as well, for a copyable diagnosis.
+      console.error('[Homeworlds] Verbindungsaufbau fehlgeschlagen', {
+        error: error?.message || String(error),
+        diagnostics: globalThis.__hwDiagnostics?.(),
+      });
+      return false;
+    } finally {
+      setBusy(false);
+    }
   } finally {
-    setBusy(false);
+    replyInFlight = false;
   }
 }
 
@@ -845,6 +913,7 @@ $('reset')?.addEventListener('click', () => {
 
 $('create-game')?.addEventListener('click', () => createGame());
 $('reconnect')?.addEventListener('click', () => reconnect());
+$('resume-reconnect')?.addEventListener('click', () => reconnect());
 $('leave-game')?.addEventListener('click', () => leaveGame());
 $('join-game')?.addEventListener('click', () => joinFromText($('join-input')?.value));
 $('gate-accept-invite')?.addEventListener('click', async () => {
@@ -871,6 +940,8 @@ $('copy-diagnostics')?.addEventListener('click', async () => {
   }
 });
 $('gate-skip')?.addEventListener('click', () => {
+  if (resumeGateShown) setResumeSkipped(true);
+  resumeGateShown = false;
   setActive(true);
   showGate(false);
 });
@@ -940,13 +1011,24 @@ if (hasInvite) {
     // connection is attempted; tab sync and JSON exchange still work.
     if (webRtcBlockReason()) return;
     if (blob.role === 'guest') {
-      await acceptReplyText(location.hash);
+      const accepted = await acceptReplyText(location.hash);
+      if (!accepted) {
+        showDefaultGate();
+        showGate(true);
+      }
     } else {
       // Ask for the guest's name before the connection is set up. Joining
       // directly would silently use the default "Gast" without showing the gate.
       showInviteGate(blob);
     }
   })();
+} else if (!isActive) {
+  showGate(true);
+} else if (!resumeSkipped()) {
+  // A saved game with no live peer: offer a fresh handshake instead of leaving
+  // the board silently "Nicht verbunden" behind a hidden gate after a reload.
+  resumeGateShown = true;
+  showResumeGate();
 } else {
-  showGate(!isActive);
+  showGate(false);
 }

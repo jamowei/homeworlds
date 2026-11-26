@@ -47,6 +47,8 @@ export function createUi({ root = document } = {}) {
     if (help) help.textContent = 'Bitte gib deinen Namen ein, damit dein Gegner weiß, wer mitspielt.';
     const actions = $('gate-actions');
     if (actions) actions.hidden = true;
+    const resume = $('gate-resume');
+    if (resume) resume.hidden = true;
     const accept = $('gate-accept-invite');
     if (accept) accept.hidden = false;
     const skip = $('gate-skip');
@@ -64,10 +66,38 @@ export function createUi({ root = document } = {}) {
     if (help) help.textContent = 'Dein Name ist Pflicht, damit Spiele nie anonym sind.';
     const actions = $('gate-actions');
     if (actions) actions.hidden = false;
+    const resume = $('gate-resume');
+    if (resume) resume.hidden = true;
     const accept = $('gate-accept-invite');
     if (accept) accept.hidden = true;
     const skip = $('gate-skip');
     if (skip) skip.hidden = false;
+  }
+
+  // A saved game is open in this tab but nothing is connected (typically a
+  // reload). The board stays behind the gate; reconnecting needs a fresh
+  // invite/reply exchange, so offer that as the primary action and keep the
+  // "ohne Gegner weiterarbeiten" escape hatch visible.
+  function showResumeGate() {
+    pendingInvite = null;
+    const title = $('gate-title');
+    if (title) title.textContent = 'Weiterspielen';
+    const help = $('gate-help');
+    if (help) {
+      help.textContent =
+        'Deine Partie ist auf diesem Gerät gespeichert, aber es gibt noch keine Verbindung zum Gegner. ' +
+        'Lade deine Mitspielerin oder deinen Mitspieler erneut ein – der Spielstand bleibt erhalten.';
+    }
+    const actions = $('gate-actions');
+    if (actions) actions.hidden = true;
+    const resume = $('gate-resume');
+    if (resume) resume.hidden = false;
+    const accept = $('gate-accept-invite');
+    if (accept) accept.hidden = true;
+    const skip = $('gate-skip');
+    if (skip) skip.hidden = false;
+    showError('gate-error', '');
+    showGate(true);
   }
 
   function showHandshake(config) {
@@ -174,6 +204,7 @@ export function createUi({ root = document } = {}) {
     showError,
     showInviteGate,
     showDefaultGate,
+    showResumeGate,
     showHandshake,
     hideHandshake,
     clearHandshakeInputs,

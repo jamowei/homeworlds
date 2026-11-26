@@ -224,6 +224,7 @@
 .controls-list dt { flex: 0 0 9.5rem; font-weight: 700; }
 .controls-list dd { margin: 0; color: var(--muted); }
 .gate-help { color: var(--muted); font-size: 0.88rem; margin-bottom: 0.9rem; }
+#gate-resume { margin-top: 0.25rem; }
 .gate-sep {
   text-align: center;
   color: var(--muted);
