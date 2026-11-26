@@ -14,7 +14,10 @@ new_sqlite_classes = ["SignalRoom"]
 
 [vars]
 # Comma separated. Only the /signal upgrade is checked; /health stays open.
-ALLOWED_ORIGINS = "http://localhost:8000,http://127.0.0.1:8000"
+# Exact match against the request `Origin` header, and an Origin never carries a
+# path: a page at https://jamowei.github.io/homeworlds/play.html sends
+# `https://jamowei.github.io`. Do not add a path here, it can never match.
+ALLOWED_ORIGINS = "http://localhost:8000,http://127.0.0.1:8000,https://jamowei.github.io"
 # "1" only for local dev with Node test clients (they send no Origin header).
 ALLOW_MISSING_ORIGIN = "0"
 # TTL of a room, counted from the first join. Restart `wrangler dev` to change.
