@@ -901,9 +901,9 @@ Hibernation:
 - [x] `ALLOWED_ORIGINS` dokumentieren
 - [x] Free-Tier-Hinweise
 - [x] Abschluss-Smoke (zwei isolierte Kontexte ohne Copy-Paste gegen den Deploy,
-      Board-Sync, Gast-Reload, Fallback bei totem Worker, manueller Flow;
-      `wrangler tail` und das Latenzziel aus §15 bleiben offen — kein
-      CF-Credential in der Session)
+      Board-Sync, Gast-Reload, Fallback bei totem Worker, manueller Flow,
+      `wrangler tail` nur Metadaten; offen bleibt nur das Latenzziel aus §15
+      „unter 3 Sekunden“)
 
 ## 15. Abnahmekriterien
 
