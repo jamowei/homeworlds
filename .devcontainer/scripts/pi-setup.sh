@@ -58,10 +58,18 @@ install_packages "Extension" "${PI_EXTENSIONS[@]}"
 install_packages "Skill" "${PI_SKILLS[@]}"
 
 # ---------------------------------------------------------------
-# 5) Pi-Beispiel-Extensions als Symlinks (handoff, plan-mode)
+# 5) Pi-Beispiel-Extensions als Symlinks (handoff)
 #    Quellen liegen im global installierten Pi-Paket. Pfad über
 #    `npm root -g` auflösen statt hart kodieren: überlebt Node- und
 #    Prefix-Wechsel, an denen feste Pfade brechen.
+#
+#    plan-mode wird NICHT mehr verlinkt: dessen `/todos` kollidiert mit
+#    @juicesharp/rpiv-todo (Pi benennt Duplikate in `todos:1`/`todos:2` um,
+#    der blanke Befehl ist dann tot) und seine Schrittliste konkurriert pro
+#    Turn mit dem `todo`-Tool. Ersatz ist der eigene Fork `plan-gate` unter
+#    ~/.pi/agent/extensions/plan-gate/ — nur Read-only-Gate, kein Todo-State.
+#    Der Ordner liegt im Host-Mount und überlebt Rebuilds, wird hier also
+#    nicht angelegt.
 # ---------------------------------------------------------------
 PI_PACKAGE_ROOT="$(npm root -g)/@earendil-works/pi-coding-agent"
 EXTENSIONS_DIR="$HOME/.pi/agent/extensions"
@@ -82,9 +90,7 @@ link_pi_example() {
 
 # /handoff: Kontext in neue Session übernehmen statt lossy Compaction
 link_pi_example "handoff.ts"
-# /plan, /todos: Read-only-Recon, Schreibwerkzeuge abgeschaltet
-link_pi_example "plan-mode/index.ts"
-link_pi_example "plan-mode/utils.ts"
+# /plan: Read-only-Recon liegt in ~/.pi/agent/extensions/plan-gate (eigener Fork).
 
 # ---------------------------------------------------------------
 # 6) pi-lens: typos-Runner abschalten
