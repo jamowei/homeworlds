@@ -1,9 +1,9 @@
 // app.js — wiring for the shared board page.
 //
-// 01 paints the board, 02/03 add piece input, 04 Reset, 05 the camera, 06
-// autosave/resume, 07 same-browser sync, 08 the signalling codec, 09 the
-// identity gate and the two-way invite/reply handshake. Later tickets extend
-// this file with WebRTC hardening, merge, presence and fallbacks.
+// This file is the only place that touches DOM events, transports and timers at
+// the same time: it connects the renderer, the hub, WebRTC, presence and the
+// panels. Pure rules live in their own modules (`app/status.js`, `app/roles.js`),
+// panel DOM in `app/ui.js`.
 
 import {
   createDocument,
@@ -27,6 +27,9 @@ import { createWebRtcTransport, isWebRtcSupported, DEFAULT_ICE_SERVERS, fetchMet
 import { encodeFragment, decodeFragment, decodePaste } from './signalling/codec.js';
 import { exportDocument, importDocument } from './core/io.js';
 import { TURN_CONFIG } from './turn.config.js';
+import { aggregateStatus, statusText } from './app/status.js';
+import { createRoles } from './app/roles.js';
+import { createUi } from './app/ui.js';
 
 const SAVE_DEBOUNCE_MS = 300;
 const NAME_KEY = 'hw-name';
@@ -34,15 +37,14 @@ const NAME_KEY = 'hw-name';
 // create/join gate is shown on load, so "Spiel verlassen" can bring it back
 // without the player clearing storage by hand.
 const ACTIVE_KEY = 'hw-active';
-// How long the invite panel takes to fold closed. Kept in step with the
-// `.handshake` transition in play.css.
-const HANDSHAKE_FOLD_MS = 260;
-let handshakeHideTimer = null;
 
 // A per-session peer id: it is the last-write-wins tiebreak between two peers.
 const PEER_ID = (globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)).slice(0, 12);
 
-const $ = (id) => document.getElementById(id);
+const ui = createUi();
+// Panel DOM lives in `app/ui.js`; these aliases keep the call sites below short.
+const { showGate, showControls, showError, showInviteGate, showDefaultGate, showHandshake, hideHandshake, setBusy, nextPaint } = ui;
+const $ = ui.$;
 const svg = $('board');
 const bankSvg = $('bank');
 const statusEl = $('status');
@@ -129,25 +131,8 @@ store.rememberGameId(gameId);
 // absolute rotation is ever stored or synced. The role is kept per tab
 // (sessionStorage) so two tabs in the same browser stay distinct, falling back
 // to localStorage so it survives a browser restart.
-const ROLE_PREFIX = 'hw-role:';
-function readRole(id) {
-  try {
-    const perTab = globalThis.sessionStorage?.getItem(ROLE_PREFIX + id);
-    if (perTab) return perTab;
-  } catch {
-    // sessionStorage can be unavailable (private mode); fall through.
-  }
-  return store.getPreference(ROLE_PREFIX + id) || 'host';
-}
-function writeRole(id, role) {
-  store.setPreference(ROLE_PREFIX + id, role);
-  try {
-    globalThis.sessionStorage?.setItem(ROLE_PREFIX + id, role);
-  } catch {
-    // ignore
-  }
-}
-let localRole = readRole(gameId);
+const roles = createRoles({ store });
+let localRole = roles.read(gameId);
 
 const saved = store.loadDocument(gameId);
 // A board saved before the world was widened keeps its Bank pieces at the old
@@ -171,7 +156,7 @@ const renderer = createRenderer(svg, {
 // depends on it.
 function setLocalRole(role) {
   localRole = role;
-  writeRole(gameId, role);
+  roles.write(gameId, role);
   renderer.render(doc);
 }
 
@@ -273,39 +258,15 @@ function useBroadcast(id) {
 }
 useBroadcast(gameId);
 
-function aggregateStatus() {
-  const active = [...transportStatus.values()].filter((v) => v !== 'available');
-  // A registered peer is the strongest signal: same-browser tabs sync over
-  // BroadcastChannel, which never reports a `connected` transport, so a
-  // pending WebRTC offer must not hide the fact that we are already talking to
-  // the opponent.
-  if (peers.size() > 1) return 'connected';
-  if (active.includes('connected')) return 'connected';
-  if (active.includes('failed')) return 'failed';
-  if (active.includes('waiting')) return 'waiting';
-  if (active.some((v) => v === 'disconnected' || v === 'closed')) return 'disconnected';
-  if (active.length > 0 && active.every((v) => v === 'unavailable')) return 'unavailable';
-  if (active.length > 0) return 'disconnected';
-  return 'offline';
+function currentStatus() {
+  return aggregateStatus({ transportStatus, peerCount: peers.size() });
 }
 
 function updateStatus() {
   if (!statusEl) return;
-  const state = aggregateStatus();
+  const state = currentStatus();
   statusEl.dataset.state = state;
-  let text = {
-    connected: 'Verbunden',
-    waiting: 'Warte auf Gegner',
-    failed: 'Verbindung fehlgeschlagen',
-    disconnected: 'Getrennt',
-    unavailable: 'Kein Sync verfügbar',
-    offline: 'Nicht verbunden',
-  }[state];
-  if (state === 'connected' && opponentName) text += ` mit ${opponentName}`;
-  if (state === 'connected' && connectionPath) {
-    text += connectionPath.path === 'relay' ? ' · über Relay' : ' · direkt';
-  }
-  statusEl.textContent = text;
+  statusEl.textContent = statusText(state, { opponentName, connectionPath });
 }
 
 // The zoom readout sits next to the status. Zoom lives on the document camera,
@@ -432,7 +393,7 @@ function switchGame(nextGameId, { fresh = false } = {}) {
   store.rememberGameId(gameId);
   // A different game means a different role: start from that game's saved role
   // (the caller then overrides it for create/join).
-  localRole = readRole(gameId);
+  localRole = roles.read(gameId);
   useBroadcast(gameId);
   // A brand-new game starts from the deterministic initial table; joining an
   // existing game resumes its saved board when there is one. Always go through
@@ -502,147 +463,6 @@ async function decodeAnyBlob(text) {
   return (await decodeFragment(trimmed)) || (await decodePaste(trimmed)) || null;
 }
 
-// Opening an invite link must not join silently: the guest needs a chance to
-// enter a name first, exactly like the create-game gate does.
-let pendingInvite = null;
-
-function showInviteGate(blob) {
-  pendingInvite = blob;
-  $('gate-title').textContent = 'Einladung annehmen';
-  $('gate-help').textContent = 'Bitte gib deinen Namen ein, damit dein Gegner weiß, wer mitspielt.';
-  const actions = $('gate-actions');
-  if (actions) actions.hidden = true;
-  const accept = $('gate-accept-invite');
-  if (accept) accept.hidden = false;
-  const skip = $('gate-skip');
-  if (skip) skip.hidden = true;
-  showError('gate-error', '');
-  showGate(true);
-  nameInput?.focus();
-}
-
-function showDefaultGate() {
-  pendingInvite = null;
-  $('gate-title').textContent = 'Gemeinsam spielen';
-  $('gate-help').textContent = 'Dein Name ist Pflicht, damit Spiele nie anonym sind.';
-  const actions = $('gate-actions');
-  if (actions) actions.hidden = false;
-  const accept = $('gate-accept-invite');
-  if (accept) accept.hidden = true;
-  const skip = $('gate-skip');
-  if (skip) skip.hidden = false;
-}
-
-function showGate(show) {
-  const gate = $('gate');
-  if (gate) gate.hidden = !show;
-}
-// The "Steuerung" dialog: a static how-to-play card. Shown from the toolbar,
-// dismissed by its button, a click on the backdrop, or Escape.
-function showControls(show) {
-  const el = $('controls');
-  if (el) el.hidden = !show;
-}
-function showHandshake(config) {
-  const panel = $('handshake');
-  if (!panel) return;
-  // Re-opening during a fold must expand again rather than stay half-collapsed.
-  clearTimeout(handshakeHideTimer);
-  panel.classList.remove('is-folded');
-  panel.style.removeProperty('--handshake-max');
-  panel.hidden = false;
-  if ('open' in panel) panel.open = true;
-  $('handshake-title').textContent = config.title;
-  $('handshake-help').textContent = config.help || '';
-  $('handshake-link').value = config.link || '';
-  const replyBox = $('reply-box');
-  if (replyBox) replyBox.hidden = !config.reply;
-  showError('handshake-error', '');
-}
-// Clear the invite link, the pasted reply and any handshake error immediately.
-// The panel may still be folding out; leaving a stale invite in the DOM made it
-// reappear after "Spiel verlassen".
-function clearHandshakeInputs() {
-  const reply = $('reply-input');
-  if (reply) reply.value = '';
-  const link = $('handshake-link');
-  if (link) link.value = '';
-  showError('handshake-error', '');
-}
-
-// Fold the invite panel closed, then take it out of the layout. The inputs are
-// cleared right away (not after the animation) so no stale invite can survive a
-// leave, even if the panel is already mid-fold.
-function hideHandshake() {
-  const panel = $('handshake');
-  if (panel && !panel.hidden && !panel.classList.contains('is-folded')) {
-    // Pin the exact current height first, so the transition runs from the real
-    // size instead of snapping from an over-large default max-height.
-    panel.style.setProperty('--handshake-max', `${panel.offsetHeight}px`);
-    void panel.offsetHeight;
-    panel.classList.add('is-folded');
-    clearTimeout(handshakeHideTimer);
-    handshakeHideTimer = setTimeout(() => resetHandshake(panel), HANDSHAKE_FOLD_MS);
-  } else if (panel && panel.hidden) {
-    resetHandshake(panel);
-    return;
-  }
-  clearHandshakeInputs();
-}
-function resetHandshake(panel) {
-  if (panel) {
-    panel.hidden = true;
-    panel.classList.remove('is-folded');
-    panel.style.removeProperty('--handshake-max');
-  }
-  clearHandshakeInputs();
-}
-function showError(id, message) {
-  const el = $(id);
-  if (!el) return;
-  el.textContent = message || '';
-  el.hidden = !message;
-  // The diagnostic copy button only makes sense next to a handshake failure.
-  if (id === 'handshake-error') {
-    const copy = $('copy-diagnostics');
-    if (copy) copy.hidden = !message;
-  }
-}
-
-// --- Busy / loading indicator -------------------------------------------
-//
-// One full-screen spinner for the operations that can take a moment: creating
-// an offer or an answer waits for ICE gathering (up to a few seconds), and the
-// first board paint measures the layout. Without it the screen just freezes.
-
-function setBusy(busy, text) {
-  const overlay = $('busy');
-  if (!overlay) return;
-  if (text) {
-    const label = $('busy-text');
-    if (label) label.textContent = text;
-  }
-  overlay.hidden = !busy;
-  if (busy) document.body.setAttribute('aria-busy', 'true');
-  else document.body.removeAttribute('aria-busy');
-}
-
-// Give the browser one frame to paint the spinner before awaiting something
-// slow. The timer is a fallback for background tabs, where requestAnimationFrame
-// is throttled or paused.
-function nextPaint() {
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(done);
-    setTimeout(done, 50);
-  });
-}
-
 // Remember whether the player is in a game (drives whether the gate shows on
 // the next load). "Spiel verlassen" clears it; create/join set it.
 function setActive(active) {
@@ -685,7 +505,7 @@ globalThis.__hwDiagnostics = () => {
       gameId,
       localRole,
       opponent: opponentName || null,
-      status: aggregateStatus(),
+      status: currentStatus(),
       userAgent: navigator.userAgent,
       transport: webrtc?.getDiagnostics?.() || null,
     };
@@ -735,12 +555,7 @@ function leaveGame() {
   // Forget this game locally: board, remembered id and role.
   store.removeDocument(gameId);
   store.forgetGameId();
-  store.removePreference(ROLE_PREFIX + gameId);
-  try {
-    globalThis.sessionStorage?.removeItem(ROLE_PREFIX + gameId);
-  } catch {
-    // sessionStorage can be unavailable (private mode); ignore.
-  }
+  roles.forget(gameId);
   setActive(false);
   // Start over on a clean, unsaved table so the gate sits over the initial
   // board. A fresh peer registry means a new game is not blocked by old peers.
@@ -1033,8 +848,9 @@ $('reconnect')?.addEventListener('click', () => reconnect());
 $('leave-game')?.addEventListener('click', () => leaveGame());
 $('join-game')?.addEventListener('click', () => joinFromText($('join-input')?.value));
 $('gate-accept-invite')?.addEventListener('click', async () => {
-  if (!pendingInvite) return;
-  if (await joinAsGuest(pendingInvite)) pendingInvite = null;
+  const blob = ui.pendingInvite;
+  if (!blob) return;
+  if (await joinAsGuest(blob)) ui.pendingInvite = null;
 });
 $('accept-reply')?.addEventListener('click', () => acceptReplyText($('reply-input')?.value));
 $('copy-diagnostics')?.addEventListener('click', async () => {

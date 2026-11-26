@@ -24,7 +24,10 @@ description: "Projektkonventionen des Homeworlds-Boards - statisches Vanilla-JS 
 | `transport/peers.js` | Peer-Registry |
 | `transport/webrtc.js` | WebRTC, ICE/STUN/TURN |
 | `signalling/codec.js` | Einladungs-/Antwort-Links |
-| `app.js` | nur Verdrahtung: DOM, Events, Transporte |
+| `app/status.js` | reine Status-Aggregation und Status-Text (testbar) |
+| `app/roles.js` | Rolle je Spiel und Tab (host/guest) über Storage |
+| `app/ui.js` | Panels, Gates, Handshake-DOM, Spinner, Fehlerzeilen |
+| `app.js` | nur Verdrahtung: DOM-Events, Transporte, WebRTC, Presence |
 
 ## Regeln
 - Reine Logik gehört in ein Modul, DOM/Netzwerk/Timer nur in `app.js`.
@@ -32,6 +35,12 @@ description: "Projektkonventionen des Homeworlds-Boards - statisches Vanilla-JS 
 - Jede neue Funktion im Modul bekommt einen Test in `<datei>.test.js` (`node:test` + `node:assert/strict`).
 - UI-Texte deutsch, Code und Kommentare englisch. Dateikopf-Kommentar erklären, wofür das Modul da ist.
 - Koordinaten in Welt-Einheiten; Kamera, Zoom und Raster über bestehende Helfer, keine eigene Geometrie.
+
+## Token-Haushalt
+- Nie im Ganzen lesen: `guide.html` (~100 KB), `homeworlds_handout.pdf` (binär), `style.css`.
+- Große Module nur gezielt: `module_report` → `read_symbol` / `read_enclosing` statt Volltext (`app.js`, `render/svg.js`, `core/state.js`).
+- Suchläufe mit `-n` und Pfadfilter, Ausgaben auf die Trefferzeilen begrenzen; keine rekursiven `cat`/`grep` über das Repo.
+- `npm test` ist billig (unter 1 s) und ersetzt kein Lesen, aber jedes Raten.
 
 ## Feature-Rezept
 1. `npm test` vorher grün sehen.

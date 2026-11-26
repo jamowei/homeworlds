@@ -9,7 +9,7 @@ description: "Manueller Smoke-Test des Spielbretts im Browser - Server starten, 
 `python3 -m http.server 8000` im Repo-Root starten, dann `http://localhost:8000/play.html`.
 
 ## Browser
-`chrome-devtools`-MCP (oder `playwright`-MCP): `navigate` → `snapshot` → Konsolenmeldungen lesen. Auf `[Homeworlds WebRTC]` filtern.
+`chrome-devtools`-MCP (einziger Browser-MCP in `.mcp.json`): `new_page` → `evaluate_script` → `list_console_messages`. Auf `[Homeworlds WebRTC]` filtern.
 
 ## Checks
 1. Seite lädt ohne Konsolenfehler, Board und Bank sichtbar.
@@ -17,6 +17,7 @@ description: "Manueller Smoke-Test des Spielbretts im Browser - Server starten, 
 3. Statusleiste zeigt "· direkt" oder "· über Relay".
 4. Stein ziehen: rastet auf den nächsten freien Rasterpunkt ein, ein Punkt trägt höchstens einen Stein.
 5. Kamera: Zoom und Pan ändern die Ansicht, Reload stellt sie wieder her (localStorage).
+   Handshake prüfen: `#gate-title` = „Einladung annehmen“ beim Öffnen eines Host-Links, Statuszeile nach dem Antwort-Link = „Verbunden mit <Name> · direkt“ oder „· über Relay“.
 6. Reset setzt das Board zurück, ohne die Seite zu verlassen.
 7. Fehlerfall: "Diagnose kopieren" liefert JSON ohne Zugangsdaten.
 
