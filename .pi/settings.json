@@ -1,0 +1,12 @@
+{
+  "$schema": "https://pi.dev/schemas/settings.schema.json",
+  "packages": [
+    {
+      "source": "npm:modern-web-guidance",
+      "autoload": false,
+      "skills": [
+        "!skills/modern-web-guidance/**"
+      ]
+    }
+  ]
+}
