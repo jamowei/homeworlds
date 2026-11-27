@@ -1,6 +1,6 @@
 # Homeworlds - komprimierte Regeln
 
-Quelle: `index.html` (deutsche Kurzreferenz), Strategie: `guide.html`, Handout: `homeworlds_handout.pdf`.
+Quelle: `index.html` (deutsche Kurzreferenz), Strategie: `guide.html`, Handout: `assets/homeworlds_handout.pdf`.
 Original: Homeworlds von Looney Labs (Icehouse, Looney Pyramids).
 
 ## Aufbau
