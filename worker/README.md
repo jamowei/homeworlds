@@ -1,8 +1,8 @@
 # worker/ — Signalling-Worker (Cloudflare)
 
-Separate Deploy-Einheit, nicht Teil der statischen App. Spezifikation:
-`docs/cloudflare-signalling-plan.md` §4/§5/§8; Ablauf:
-`docs/signalling-runbook.md`.
+Separate Deploy-Einheit, nicht Teil der statischen App. Protokoll,
+Close-Codes und Grenzen: `docs/signalling.md`. Aktivierung und Deploy:
+`README.md` § „Optional: Signalisierung“.
 
 ## Dateien
 

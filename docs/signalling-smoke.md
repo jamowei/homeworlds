@@ -1,9 +1,12 @@
 # Signalling — Smoke- und Gate-Protokoll
 
+Rollout abgeschlossen 2026-11-27 (S1–S7 grün, Deploy live, `npm test` 256/256).
+Dieses Dokument bleibt als Evidenz; die Referenz ist `docs/signalling.md`.
+
 Ein Eintrag pro geprüftem Gate-Punkt, eine Zeile, committet. Ersetzt
 Session-Logs: nur Befehlsauszug und Ergebnis, keine SDP-/TURN-Inhalte, keine
-Room-ID (nur Hash). Nur grüne Gate-Zeilen — ein roter Befund gehört ins
-Handoff, nicht hierher.
+Room-ID (nur Hash). Nur grüne Gate-Zeilen — ein roter Befund gehört in den
+Bericht, nicht hierher. Neue Zeilen unten anhängen, nicht umsortieren.
 
 Format:
 

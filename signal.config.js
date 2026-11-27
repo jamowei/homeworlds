@@ -21,6 +21,6 @@
 // back to the manual link. See `README.md`.
 //
 // The room id is the secret of a room; it is never logged (diagnostics show a
-// hash only). See `docs/cloudflare-signalling-plan.md` §8.1.
+// hash only). See `docs/signalling.md`.
 
 export const SIGNAL_URL = 'wss://homeworlds-signal.jamowei.workers.dev/signal';
