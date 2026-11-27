@@ -36,6 +36,8 @@ description: "Projektkonventionen des Homeworlds-Boards - statisches Vanilla-JS 
 
 ## Regeln
 - Reine Logik gehört in ein Modul, DOM/Netzwerk/Timer nur in `app.js`.
+- Signalisierung/Worker betroffen? `homeworlds-signalling` laden; Referenz
+  `docs/signalling.md`.
 - Dokumente werden **nur** über `applyMessage` / `mergeDocuments` geändert, nie direkt mutiert.
 - Jede neue Funktion im Modul bekommt einen Test in `<datei>.test.js` (`node:test` + `node:assert/strict`).
 - UI-Texte deutsch, Code und Kommentare englisch. Dateikopf-Kommentar erklären, wofür das Modul da ist.
