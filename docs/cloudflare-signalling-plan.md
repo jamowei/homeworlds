@@ -905,10 +905,18 @@ Hibernation:
       `wrangler tail` nur Metadaten; offen bleibt nur das Latenzziel aus §15
       „unter 3 Sekunden“)
 
+Nachtrag 2026-11-27 — `SIGNAL_URL` ist jetzt committet: die Seite wird als
+reine Datei ausgeliefert (Pages, kein Build), also ist die Deploy-Adresse
+`wss://homeworlds-signal.jamowei.workers.dev/signal` in `signal.config.js`
+eingetragen und Kurzlinks sind der Default. `SIGNAL_URL = ''` bleibt der
+manuelle Modus und damit der Testfall für die Abnahmeliste §15. Der TURN-Key
+liegt als Worker-Secret `TURN_API_KEY`, die Route `GET /turn` hinter demselben
+Origin-Check wie `/signal` (siehe `worker/README.md`).
+
 ## 15. Abnahmekriterien
 
 - `npm test` grün; Root-`package.json` ohne neue Dependencies
-- Ohne `SIGNAL_URL`: exakt bisheriger manueller Flow
+- Ohne `SIGNAL_URL` (Zeile leeren): exakt bisheriger manueller Flow
 - Mit Worker lokal: zwei isolierte Chrome-Kontexte verbinden ohne Copy-Paste
 - Verbindung nach „Annehmen“ im LAN unter 3 Sekunden (nur im Deploy-/LAN-Lauf
   messbar, kein Session-Gate)

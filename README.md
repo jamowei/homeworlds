@@ -42,29 +42,43 @@ npm test
 ## Optional: Signalisierung (kurze Raum-Links)
 
 Ohne Signalisierung verbinden sich zwei Browser per manuellem Einladungs-/
-Antwort-Link oder per BroadcastChannel im selben Browser. Optional gibt es
-kurze `?room=`-Links über einen kleinen Cloudflare-Worker; dann verbinden sich
-zwei getrennte Browser ohne Copy-Paste.
+Antwort-Link oder per BroadcastChannel im selben Browser. Mit Signalisierung
+gibt es kurze `?room=`-Links über einen kleinen Cloudflare-Worker; dann
+verbinden sich zwei getrennte Browser ohne Copy-Paste. Das ist der Default
+dieser Seite: `signal.config.js` enthält die Adresse des deployten Workers.
 
-1. In `signal.config.js` die Worker-Adresse eintragen:
-   - lokal: `export const SIGNAL_URL = 'ws://localhost:8787/signal';`
-   - nach dem Deploy die `wss://`-Adresse (eine HTTPS-Seite darf nur sichere
-     Sockets öffnen).
+1. Adresse in `signal.config.js`:
+   - ausgeliefert: `export const SIGNAL_URL =
+     'wss://homeworlds-signal.jamowei.workers.dev/signal';` (eine HTTPS-Seite
+     darf nur sichere Sockets öffnen)
+   - lokale Entwicklung am Worker: `export const SIGNAL_URL =
+     'ws://localhost:8787/signal';`
+   - `export const SIGNAL_URL = '';` schaltet die Signalisierung ab; dann läuft
+     alles wie ohne Worker (manueller Link), ohne Fehlerzeile.
 2. Worker starten bzw. deployen:
 
    ```sh
    cd worker
    npm install
-   npx wrangler dev      # http://localhost:8787, /health und /signal
+   npx wrangler dev      # http://localhost:8787, /health, /signal und /turn
    npx wrangler deploy   # braucht `wrangler login` oder CLOUDFLARE_API_TOKEN
    ```
 
+3. `ALLOWED_ORIGINS` in `worker/wrangler.toml` muss die Herkunft der Seite
+   enthalten, die das Brett ausliefert (kommagetrennt, gilt für den
+   `/signal`-Upgrade und für `/turn`; `/health` bleibt ohne Origin-Check
+   offen). Der Wert wird **exakt** mit dem `Origin`-Header verglichen, und ein
+   Origin trägt keinen Pfad: für `https://user.github.io/homeworlds/play.html`
+   gehört `https://user.github.io` hinein. `ALLOW_MISSING_ORIGIN` nur lokal für
+   Node-Testclients auf `"1"` setzen.
+
 `GET /health` liefert `{"ok":true}` und ist der Deploy-Check.
 
-3. `ALLOWED_ORIGINS` in `worker/wrangler.toml` muss die Herkunft der Seite
-   enthalten, die das Brett ausliefert (kommagetrennt, gilt nur für den
-   `/signal`-Upgrade; `/health` bleibt ohne Origin-Check offen).
-   `ALLOW_MISSING_ORIGIN` nur lokal für Node-Testclients auf `"1"` setzen.
+**Eigener Deploy / Fork.** Dann gehören drei Stellen zusammen: die Adresse in
+`signal.config.js`, `ALLOWED_ORIGINS` in `worker/wrangler.toml` und das
+TURN-Secret `TURN_API_KEY` (`npx wrangler secret put TURN_API_KEY`). Mit der
+committeten Adresse, aber fremder Herkunft, antwortet der Worker auf den
+Upgrade mit `403`; das Brett zeigt die Fehlerzeile und den manuellen Fallback.
 
 Bleibt `SIGNAL_URL` leer, verhält sich die App exakt wie bisher: manueller
 Link, kein Netzwerk zum Worker. Ein Worker-Ausfall ist eingeplant — dann

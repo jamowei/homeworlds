@@ -411,16 +411,25 @@ git add <Dateien der Phase> && git commit -m "feat(signal): phase N <kurz>"
 ```
 
 Kein `git add -A` — nur die Briefing-Dateien der Phase committen. Für den
-Smoke `SIGNAL_URL = 'ws://localhost:8787/signal'` in `signal.config.js`
-temporär setzen, nach dem Smoke zurücksetzen. Der Client gibt `SIGNAL_URL`
-unverändert an `new WebSocket(...)` weiter (kein Scheme-Umschreiben). Vor der
-Commit prüfen, **beide** Bedingungen müssen halten (sonst rot, nicht
-committen):
-`grep -nE "^export const SIGNAL_URL = '';" signal.config.js` muss die leere
-Zuweisung zeigen **und** `! grep -nE "wss?://" signal.config.js` muss leer
-bleiben (kein Kommentar, kein Objekt-Feld mit Deploy-URL). Eine Kommentarzeile
-oder ein `SIGNAL_URL: '…'`-Objekt erfüllt die erste Bedingung nicht und die
-zweite nicht — beide Formen sind damit rot statt scheinbar grün.
+lokalen Smoke `SIGNAL_URL = 'ws://localhost:8787/signal'` in `signal.config.js`
+temporär setzen, danach wieder auf die Deploy-Adresse zurücksetzen. Der Client
+gibt `SIGNAL_URL` unverändert an `new WebSocket(...)` weiter (kein
+Scheme-Umschreiben).
+
+Seit dem Nachtrag 2026-11-27 (Plan §18) ist die **Deploy-Adresse committet**:
+die Seite wird als reine Datei ausgeliefert, es gibt keinen Build, der sie
+einsetzen könnte. Vor der Commit prüfen, **beide** Bedingungen müssen halten
+(sonst rot, nicht committen):
+
+```sh
+grep -nE "^export const SIGNAL_URL = 'wss://homeworlds-signal\.jamowei\.workers\.dev/signal';$" signal.config.js
+! grep -nE "'ws://localhost:8787/signal'" signal.config.js   # nur der Smoke-Wert, nie committet
+! grep -nE "apiKey: '[^']+" turn.config.js                  # TURN-Key bleibt Worker-Secret
+```
+
+Die Deploy-Adresse muss exakt der Worker sein, dessen `ALLOWED_ORIGINS` die
+Herkunft der Seite enthält — sonst `403` beim Upgrade. Für einen eigenen Deploy
+(/Fork) gehören beide Stellen zusammen geändert.
 
 ## Offene Punkte vor S2/S7
 
@@ -428,6 +437,8 @@ zweite nicht — beide Formen sind damit rot statt scheinbar grün.
   unter `homeworlds-signal.jamowei.workers.dev`.
 - `ALLOWED_ORIGINS`: `http://localhost:8000`, `http://127.0.0.1:8000` und
   `https://jamowei.github.io` (ohne Pfad, siehe S7).
-- `SIGNAL_URL` im Repo leer lassen (Default) — Deploy-URL nicht committen.
+- `SIGNAL_URL`: die Deploy-Adresse ist seit dem Nachtrag 2026-11-27 committet
+  (kein Build, Pages liefert die Datei direkt aus). Vor einem eigenen
+  Deploy/Fork Adresse **und** `ALLOWED_ORIGINS` zusammen anpassen.
 - Ohne Cloudflare-Account endet S7 nach der Doku — Deploy bleibt offen und
   wird nicht abgehakt.
