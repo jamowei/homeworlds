@@ -22,3 +22,8 @@ ALLOWED_ORIGINS = "http://localhost:8000,http://127.0.0.1:8000,https://jamowei.g
 ALLOW_MISSING_ORIGIN = "0"
 # TTL of a room, counted from the first join. Restart `wrangler dev` to change.
 ROOM_TTL_SECONDS = "7200"
+# TURN relay (Metered). The API key is a secret, not a var:
+#   npx wrangler secret put TURN_API_KEY
+# Local dev reads it from `worker/.dev.vars` (git-ignored). Without the secret
+# `GET /turn` answers 503 and the board stays STUN-only.
+TURN_DOMAIN = "homeworlds.metered.live"

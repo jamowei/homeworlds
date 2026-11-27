@@ -1,3 +1,5 @@
 .playwright-mcp/
 worker/node_modules/
 worker/.wrangler/
+# Local wrangler secrets for `wrangler dev` (TURN_API_KEY lives here, never in git).
+worker/.dev.vars

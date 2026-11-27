@@ -8,7 +8,8 @@ Separate Deploy-Einheit, nicht Teil der statischen App. Spezifikation:
 
 | Datei | Aufgabe |
 | --- | --- |
-| `index.js` | Worker-Frontdoor: `GET /health`, `GET /signal` (Upgrade), Parameter-/Origin-Prüfung, `env.ROOMS.idFromName(roomId)` |
+| `index.js` | Worker-Frontdoor: `GET /health`, `GET /signal` (Upgrade), `GET /turn` (TURN-Credentials), Parameter-/Origin-Prüfung, `env.ROOMS.idFromName(roomId)` |
+| `index.test.js` | Frontdoor-Tests: Origin-Gate für `/turn`, Secret-Handhabung, Upstream-Fehler, Preflight, `/health` |
 | `room.js` | Durable Object `SignalRoom`: Hibernation-Sockets, `welcome`/`peer-joined`/`peer-left`, Ersetzen (4006), `room-full` (4001), Rate-Limit (4003), TTL-Alarm (`room-expired`, 4004) |
 | `room-protocol.js` | reine Raumlogik aus S1 (Rollen, 2-Peer-Limit, Ersetzung, Rate-Limit) |
 | `relay-smoke.mjs` | lokaler Relay-Smoke gegen `wrangler dev` |
@@ -18,7 +19,13 @@ Separate Deploy-Einheit, nicht Teil der statischen App. Spezifikation:
 ```bash
 cd worker
 npm install
-npx wrangler dev          # http://localhost:8787, /health und /signal
+npx wrangler dev          # http://localhost:8787, /health, /signal und /turn
+```
+
+`/turn` braucht `TURN_API_KEY`; lokal aus `worker/.dev.vars` (git-ignoriert):
+
+```sh
+echo 'TURN_API_KEY="…"' > worker/.dev.vars   # nur lokal, nie committen
 ```
 
 Node-Testclients senden keinen `Origin`-Header. Für den Relay-Smoke deshalb
@@ -35,16 +42,30 @@ bleibt in jedem Fall offen (Deploy-Check).
 
 ## Konfiguration (`wrangler.toml`)
 
-- `ALLOWED_ORIGINS` — kommagetrennt, gilt nur für den `/signal`-Upgrade
+- `ALLOWED_ORIGINS` — kommagetrennt, gilt für den `/signal`-Upgrade und für
+  `/turn`
 - `ALLOW_MISSING_ORIGIN` — `"1"` ausschließlich lokal/dev
 - `ROOM_TTL_SECONDS` — Default `7200`; wirkt nach Neustart von
   `wrangler dev` und nur für **neue** Räume (Alarm wird beim ersten Join
   gesetzt)
+- `TURN_DOMAIN` — Metered-Domain, ohne Schema (z. B. `app.metered.live`)
+- `TURN_API_KEY` — **Secret**, nicht Var: `npx wrangler secret put TURN_API_KEY`
+
+### `GET /turn`
+
+Gibt die Metered-`iceServers`-Liste durch (unverändert, `cache-control:
+no-store`, CORS nur für erlaubte Origins). Der Key bleibt im Worker: Metereds
+Credentials-Endpoint nimmt ihn als Query-Parameter und hat keine
+Origin-Beschränkung, ein Key in ausgeliefertem Frontend-Code wäre also von
+jeder Seite und jedem Klon nutzbar. Der Origin-Check hier ist die einzige
+wirksame Schranke. Fehlt das Secret: `503 turn not configured`; Upstream-Fehler:
+`502`; fremde Herkunft: `403`, ohne Upstream-Aufruf.
 
 ## Grenzen
 
 - kein Storage für SDP/Candidates/Board-Daten; nur der TTL-Alarm und das
   `expired`-Flag
 - keine Logs von SDP, Candidates, voller Raum-ID oder `clientId`
+- `/turn` loggt weder Key noch Upstream-URL und gibt beides nie an den Client
 - `relay-smoke.mjs` heißt bewusst nicht `*.test.js`/`*-test.mjs`, damit
   `node --test` es nicht einsammelt
