@@ -8,6 +8,8 @@ Browser gemeinsam spielen können.
 - `guide.html` – Strategie-Guide
 - `play.html` – das interaktive, gemeinsame Spielbrett (lokal, oder
   Peer-to-Peer zwischen zwei Browsern per WebRTC)
+- `styles/` – `style.css` (Grundlayout, Farb-Tokens) und `play.css` (Brett)
+- `assets/` – `favicon.svg` und `homeworlds_handout.pdf`
 
 Alles ist statisch: reines HTML, CSS und JavaScript, ohne Build-Schritt und
 ohne Laufzeit-Abhängigkeiten. Das Spielbrett läuft standardmäßig 100 % lokal

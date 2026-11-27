@@ -44,7 +44,7 @@ description: "Projektkonventionen des Homeworlds-Boards - statisches Vanilla-JS 
 - Koordinaten in Welt-Einheiten; Kamera, Zoom und Raster über bestehende Helfer, keine eigene Geometrie.
 
 ## Token-Haushalt
-- Nie im Ganzen lesen: `guide.html` (~100 KB), `homeworlds_handout.pdf` (binär), `style.css`.
+- Nie im Ganzen lesen: `guide.html` (~100 KB), `assets/homeworlds_handout.pdf` (binär), `styles/style.css`, `styles/play.css`.
 - Große Module nur gezielt: `module_report` → `read_symbol` / `read_enclosing` statt Volltext (`app.js`, `render/svg.js`, `core/state.js`).
 - Suchläufe mit `-n` und Pfadfilter, Ausgaben auf die Trefferzeilen begrenzen; keine rekursiven `cat`/`grep` über das Repo.
 - `npm test` ist billig (unter 1 s) und ersetzt kein Lesen, aber jedes Raten.
