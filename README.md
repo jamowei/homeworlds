@@ -87,11 +87,35 @@ zu Fehlern, nicht zu Rechnungen.
 
 Standardmäßig verbinden sich beide Spieler direkt über öffentliche STUN-Server.
 Hinter einem symmetrischen NAT klappt das nicht; dafür kann optional ein
-TURN-Relay von [Metered](https://www.metered.ca/) genutzt werden. Dazu in
-`turn.config.js` die eigene Metered-Domain und den credential-gebundenen
-API-Key eintragen (Details stehen als Kommentar in der Datei). Das
-TURN-Passwort wird zur Laufzeit geladen und steht nicht im Repo. Bleibt die
-Datei leer, läuft alles wie bisher rein über STUN.
+TURN-Relay von [Metered](https://www.metered.ca/) genutzt werden. Das
+TURN-Passwort wird zur Laufzeit geladen und steht nicht im Repo.
+
+**Mit Worker (Default).** Ist `SIGNAL_URL` gesetzt, holt die Seite ihre
+TURN-Zugangsdaten von `https://<worker-host>/turn` — abgeleitet aus
+`SIGNAL_URL`, kein zusätzliches Feld in `turn.config.js`. Der Metered-API-Key
+liegt als Secret im Worker:
+
+```sh
+cd worker
+npx wrangler secret put TURN_API_KEY   # einmalig, nicht im Repo
+```
+
+Der Worker prüft den `Origin` gegen `ALLOWED_ORIGINS`, bevor er den Key
+benutzt. Das ist die einzige wirksame Beschränkung: Metereds
+Credentials-Endpoint nimmt den Key als Query-Parameter und kennt **keine**
+Origin-Bindung — ein Key in ausgeliefertem Frontend-Code funktioniert von
+jeder Seite, jedem Klon und aus `curl`. Deshalb steht hier keiner. Fehlt das
+Secret, antwortet `/turn` mit `503` und das Brett bleibt STUN-only.
+
+**Ohne Worker.** Wer das Brett ohne Signalisierungs-Worker betreibt, kann in
+`turn.config.js` eine eigene Metered-Domain und den credential-gebundenen
+API-Key eintragen (Details als Kommentar in der Datei). Diese Felder haben
+Vorrang vor der Worker-Route. Dann gilt: der Key ist öffentlich, also nur für
+Spieltische verwenden, die nicht geteilt werden.
+
+Bleiben beide Wege leer, läuft alles rein über STUN. Ein bereits
+veröffentlichter Key gilt als verbrannt — im Metered-Dashboard rotieren oder
+deaktivieren, Nutzung beobachten und die Credential-TTL kurz halten.
 
 ## Verbindung, STUN und Diagnose
 

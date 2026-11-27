@@ -382,7 +382,7 @@ UI:
 | `transport/ice-queue.js` | Remote-Candidates puffern bis `setRemoteDescription` | `transport/ice-queue.test.js` |
 | `worker/package.json` | `wrangler` als devDependency, `"type": "module"`, `"private": true` | — |
 | `worker/wrangler.toml` | Worker, DO-Binding, SQLite-Migration, Env | — |
-| `worker/index.js` | Route `/signal`, Origin-Check, Room-ID-Validierung, DO-Stub | — |
+| `worker/index.js` | Route `/signal`, Origin-Check, Room-ID-Validierung, DO-Stub; Route `/turn` (TURN-Credentials, Key als Secret) | `worker/index.test.js` |
 | `worker/room.js` | `SignalRoom` Durable Object, Hibernation, Relay, Limits | — |
 | `worker/room-protocol.js` | reine Raumlogik: Rollen, max. 2, Ziel-Socket, Fehlercodes | `worker/room-protocol.test.js` |
 | `worker/relay-smoke.mjs` | Relay-Smoke gegen lokalen Worker, bewusst kein `*-test.mjs`-Name | — |
