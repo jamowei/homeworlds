@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createWebRtcTransport, isWebRtcSupported, DEFAULT_ICE_SERVERS, meteredCredentialsUrl, mergeIceServers, fetchMeteredIceServers, candidateSummary, iceServerSummary, summariseConnectionStats, waitForIceGathering } from './webrtc.js';
+import { createWebRtcTransport, isWebRtcSupported, DEFAULT_ICE_SERVERS, meteredCredentialsUrl, turnEndpoint, mergeIceServers, fetchMeteredIceServers, candidateSummary, iceServerSummary, summariseConnectionStats, waitForIceGathering } from './webrtc.js';
 
 test('the ICE configuration is STUN only (no TURN relay)', () => {
   for (const server of DEFAULT_ICE_SERVERS) {
@@ -68,6 +68,36 @@ test('the Metered credentials URL is built from the domain and key', () => {
   );
   assert.equal(meteredCredentialsUrl('', 'KEY'), null, 'no domain');
   assert.equal(meteredCredentialsUrl('myapp.metered.live', ''), null, 'no key');
+});
+
+test('the TURN endpoint is derived from the signalling URL', () => {
+  assert.equal(turnEndpoint('wss://signal.example.workers.dev/signal'), 'https://signal.example.workers.dev/turn');
+  assert.equal(turnEndpoint('ws://localhost:8787/signal'), 'http://localhost:8787/turn');
+  assert.equal(turnEndpoint('wss://host/anything?x=1'), 'https://host/turn', 'the path is replaced');
+  assert.equal(turnEndpoint('  wss://host/signal  '), 'https://host/turn', 'whitespace is ignored');
+  assert.equal(turnEndpoint(''), null, 'no signalling URL');
+  assert.equal(turnEndpoint('https://host/signal'), null, 'not a websocket URL');
+  assert.equal(turnEndpoint('not a url'), null, 'garbage');
+});
+
+test('fetching ICE servers uses the worker endpoint and never appends a key', async () => {
+  const servers = [{ urls: 'turn:standard.relay.metered.ca:80', username: 'u', credential: 'p' }];
+  const seen = [];
+  const fakeFetch = async (url) => {
+    seen.push(url);
+    return { ok: true, json: async () => servers };
+  };
+
+  assert.deepEqual(await fetchMeteredIceServers({ endpoint: 'https://host/turn', fetchImpl: fakeFetch }), servers);
+  assert.deepEqual(seen, ['https://host/turn'], 'the endpoint is requested verbatim');
+
+  // The endpoint wins over a stray key, so a leftover key in turn.config.js
+  // cannot silently route around the worker.
+  assert.deepEqual(
+    await fetchMeteredIceServers({ endpoint: 'https://host/turn', domain: 'd', apiKey: 'k', fetchImpl: fakeFetch }),
+    servers,
+  );
+  assert.deepEqual(seen, ['https://host/turn', 'https://host/turn']);
 });
 
 test('merging ICE servers keeps the first list and drops duplicates and junk', () => {

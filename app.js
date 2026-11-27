@@ -23,7 +23,7 @@ import { createStore } from './storage/store.js';
 import { createHub } from './transport/hub.js';
 import { createBroadcastTransport } from './transport/broadcast.js';
 import { createPeerRegistry } from './transport/peers.js';
-import { createWebRtcTransport, isWebRtcSupported, DEFAULT_ICE_SERVERS, fetchMeteredIceServers, mergeIceServers } from './transport/webrtc.js';
+import { createWebRtcTransport, isWebRtcSupported, DEFAULT_ICE_SERVERS, fetchMeteredIceServers, mergeIceServers, turnEndpoint } from './transport/webrtc.js';
 import { encodeFragment, decodeFragment, decodePaste } from './signalling/codec.js';
 import { createRoomId, isValidRoomId } from './signalling/protocol.js';
 import { createSignallingClient } from './transport/signalling.js';
@@ -92,15 +92,27 @@ const store = createStore();
 
 // --- ICE servers (STUN always, optional Metered TURN) -------------------
 //
-// Public STUN servers connect most peers directly. When a Metered TURN relay is
-// configured in `turn.config.js`, its credential-scoped API key fetches a full
-// ICE array; the fetch happens just before a peer connection is created (and is
-// cached briefly) so a long-open tab never uses stale relay credentials, and
-// any failure falls back to STUN only. The fallback is logged: a silent switch
-// to STUN is exactly what makes a symmetric-NAT failure hard to diagnose.
+// Public STUN servers connect most peers directly. A TURN relay is fetched as a
+// full ICE array just before a peer connection is created (and cached briefly)
+// so a long-open tab never uses stale relay credentials; any failure falls back
+// to STUN only. The fallback is logged: a silent switch to STUN is exactly what
+// makes a symmetric-NAT failure hard to diagnose.
+//
+// Two sources, in this order:
+//   1. a key in `turn.config.js` (own Metered credential, no worker involved),
+//   2. the worker's `/turn` route, derived from `SIGNAL_URL` — the default. The
+//      API key stays in the worker, so a clone or a fork cannot mint
+//      credentials for this account.
 const ICE_CACHE_MS = 10 * 60 * 1000;
 let cachedIceServers = null;
 let cachedIceServersAt = 0;
+
+const TURN_SOURCE = (() => {
+  const own = TURN_CONFIG || {};
+  if (own.domain && own.apiKey) return { domain: own.domain, apiKey: own.apiKey };
+  const endpoint = turnEndpoint(SIGNAL_URL);
+  return endpoint ? { endpoint } : {};
+})();
 
 async function getIceServers() {
   if (cachedIceServers && Date.now() - cachedIceServersAt < ICE_CACHE_MS) {
@@ -108,7 +120,7 @@ async function getIceServers() {
   }
 
   const turn = await fetchMeteredIceServers({
-    ...(TURN_CONFIG || {}),
+    ...TURN_SOURCE,
     onError: (reason) =>
       console.warn(
         '[Homeworlds WebRTC] TURN-Zugangsdaten konnten nicht geladen werden – es wird nur STUN verwendet.',
@@ -120,7 +132,7 @@ async function getIceServers() {
   cachedIceServersAt = Date.now();
 
   const turnCount = cachedIceServers.filter((server) => /^turns?:/iu.test(server.urls)).length;
-  const turnConfigured = Boolean((TURN_CONFIG || {}).domain && (TURN_CONFIG || {}).apiKey);
+  const turnConfigured = Boolean(TURN_SOURCE.endpoint || (TURN_SOURCE.domain && TURN_SOURCE.apiKey));
   console.info('[Homeworlds WebRTC] ICE-Konfiguration', {
     stun: cachedIceServers.length - turnCount,
     turn: turnCount,

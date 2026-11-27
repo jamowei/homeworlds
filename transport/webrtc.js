@@ -35,9 +35,14 @@ export const DEFAULT_ICE_SERVERS = Object.freeze([
 //
 // STUN alone cannot traverse a symmetric NAT; a TURN relay can. Metered exposes
 // a REST endpoint that returns a ready `iceServers` array (STUN + TURN with
-// username/credential) for a *credential-scoped* API key. That key is safe to
-// ship in front-end code: it only unlocks the one credential, and the password
-// is fetched at runtime rather than committed.
+// username/credential) for a *credential-scoped* API key.
+//
+// That key is **not** shipped anymore: the upstream API takes the key as a query
+// parameter and has no Origin restriction, so a committed key would work from
+// any page, clone or `curl`. Instead the worker vends the credentials behind its
+// Origin allowlist (`GET /turn`, see `worker/index.js`), and the page derives
+// that endpoint from `SIGNAL_URL`. A direct key in `turn.config.js` stays
+// possible for someone running the board without a worker.
 
 const METERED_CREDENTIALS_PATH = '/api/v1/turn/credentials';
 
@@ -51,6 +56,25 @@ export function meteredCredentialsUrl(domain, apiKey) {
   const key = String(apiKey || '').trim();
   if (!host || !key) return null;
   return `https://${host}${METERED_CREDENTIALS_PATH}?apiKey=${encodeURIComponent(key)}`;
+}
+
+// The TURN endpoint that belongs to a signalling endpoint: `wss://host/signal`
+// (or `ws://host/signal`) -> `https://host/turn` (`http://` for plain `ws`).
+// Returns null for anything that is not a websocket URL, so a malformed
+// `SIGNAL_URL` degrades to STUN instead of throwing.
+export function turnEndpoint(signalUrl) {
+  const raw = String(signalUrl || '').trim();
+  if (!raw) return null;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'wss:' && url.protocol !== 'ws:') return null;
+  if (!url.host) return null;
+  const scheme = url.protocol === 'wss:' ? 'https' : 'http';
+  return `${scheme}://${url.host}/turn`;
 }
 
 // Keep only the fields `RTCPeerConnection` understands, and drop an entry that
@@ -84,7 +108,7 @@ export function mergeIceServers(...lists) {
 // error, timeout, malformed body). Never throws: the caller then uses STUN only.
 // `onError` receives a short human-readable reason, which the app logs so a
 // silent fallback to STUN is visible in the console.
-export async function fetchMeteredIceServers({ domain, apiKey, fetchImpl, timeoutMs = 5000, onError } = {}) {
+export async function fetchMeteredIceServers({ endpoint, domain, apiKey, fetchImpl, timeoutMs = 5000, onError } = {}) {
   const fail = (reason) => {
     try {
       onError?.(reason);
@@ -93,7 +117,8 @@ export async function fetchMeteredIceServers({ domain, apiKey, fetchImpl, timeou
     }
     return null;
   };
-  const url = meteredCredentialsUrl(domain, apiKey);
+  // `endpoint` wins: it is the worker route, which keeps the key server-side.
+  const url = String(endpoint || '').trim() || meteredCredentialsUrl(domain, apiKey);
   if (!url) return fail('TURN-Konfiguration ist unvollständig.');
   const doFetch = fetchImpl || globalThis.fetch;
   if (typeof doFetch !== 'function') return fail('fetch ist in diesem Browser nicht verfügbar.');
