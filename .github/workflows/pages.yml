@@ -28,7 +28,7 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Stage publishable files
         run: |
@@ -47,9 +47,9 @@ jobs:
             transport/peers.js transport/signalling.js transport/webrtc.js _site/transport/
           cp assets/favicon.svg assets/homeworlds_handout.pdf _site/assets/
 
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
