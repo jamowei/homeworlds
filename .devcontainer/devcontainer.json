@@ -1,22 +1,14 @@
 {
-  "name": "homeworlds",
   "image": "mcr.microsoft.com/devcontainers/base",
   "features": {
     "ghcr.io/devcontainers/features/python:1": {},
-    "ghcr.io/devcontainers/features/node:2": { "version": "26" },
-    "ghcr.io/devcontainers-extra/features/micro:1": {}
+    "ghcr.io/devcontainers/features/node:2": { "version": "26" }
   },
   "workspaceMount": "type=bind,source=${localWorkspaceFolder},target=/workspaces/${localWorkspaceFolderBasename},Z",
   "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
-  "containerEnv": {
-    "OPENROUTER_API_KEY": "${localEnv:OPENROUTER_API_KEY}",
-    "EDITOR": "micro",
-    "VISUAL": "micro"
-  },
-  "postCreateCommand": "bash .devcontainer/scripts/pi-setup.sh",
-  "postStartCommand": "test -x /opt/google/chrome/chrome || npx -y playwright install chrome",
+  "postCreateCommand": "curl -fsSL https://omp.sh/install | sh",
   "mounts": [
     "source=${localEnv:HOME}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,readonly,z",
-    "source=${localEnv:HOME}/.pi/agent,target=/home/vscode/.pi/agent,type=bind,z"
+    "source=${localEnv:HOME}/.omp,target=/home/vscode/.omp,type=bind,z"
   ]
 }
