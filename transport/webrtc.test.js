@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 
 import { createWebRtcTransport, isWebRtcSupported, DEFAULT_ICE_SERVERS, meteredCredentialsUrl, turnEndpoint, mergeIceServers, fetchMeteredIceServers, candidateSummary, iceServerSummary, summariseConnectionStats, waitForIceGathering } from './webrtc.js';
@@ -18,7 +18,7 @@ test('several independent STUN servers are offered, so one blocked provider is s
   assert.equal(new Set(hosts).size, hosts.length, 'no duplicate servers');
 });
 
-test('WebRTC is reported unsupported in Node', () => {
+test('WebRTC is reported unsupported outside a browser', () => {
   assert.equal(isWebRtcSupported(), false);
 });
 
@@ -284,7 +284,7 @@ test('an unreachable TURN server does not stall a working STUN invite', async ()
 
 // --- Trickle-ICE and renegotiation ---------------------------------------
 //
-// These tests run in Node, where no real RTCPeerConnection exists. A minimal
+// These tests run in Bun, where no real RTCPeerConnection exists. A minimal
 // fake captures what the transport does with the connection instance.
 
 const fakeCandidate = (id) => ({

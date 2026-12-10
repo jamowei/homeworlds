@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "description": "Serverless two-player shared Homeworlds board (static, no runtime dependencies).",
+  "packageManager": "bun@1.4.5",
   "scripts": {
-    "test": "node --test"
+    "test": "bun test"
   }
 }

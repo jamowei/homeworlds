@@ -186,9 +186,9 @@ function pruneClientRates(now) {
   }
 }
 
-// `Origin` is missing for Node clients (global WebSocket sends none) and for
-// non-browser clients in general. Such a request is only accepted when the
-// deployment explicitly opted in with `ALLOW_MISSING_ORIGIN=1` (local dev).
+// `Origin` is missing for non-browser clients: a global WebSocket sends none.
+// Such a request is only accepted when the deployment explicitly opted in with
+// `ALLOW_MISSING_ORIGIN=1` (local dev).
 function isOriginAllowed(request, env) {
   const origin = request.headers.get('Origin');
   if (!origin) return env.ALLOW_MISSING_ORIGIN === '1';

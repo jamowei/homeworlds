@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 
 import { createStore } from './store.js';
@@ -96,7 +96,7 @@ test('isAvailable reflects whether the backend can be used', () => {
   assert.equal(createStore({ storage: throwingStorage() }).isAvailable(), false);
 });
 
-test('the store works with no storage at all (Node default)', () => {
+test('the store works with no storage at all (Bun default)', () => {
   const store = createStore({ storage: null });
   assert.equal(store.loadDocument('g1'), null);
   assert.equal(store.saveDocument({ gameId: 'g1', camera: { zoom: 1 } }), false);

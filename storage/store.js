@@ -3,7 +3,7 @@
 // Thin, dependency-free `localStorage` adapter for the shared board. It owns
 // exactly one concern: persisting a document under `hw-board:<gameId>` and
 // remembering the last game id. It has no DOM assumptions, so it imports and
-// runs in Node, and it degrades safely (never throws) when `localStorage` is
+// runs in Bun, and it degrades safely (never throws) when `localStorage` is
 // missing or unavailable — private mode, disabled cookies or a `file://` page.
 //
 // Public seam:

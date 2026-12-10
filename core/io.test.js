@@ -2,7 +2,7 @@
 // safety. The pure seam is `exportDocument` / `importDocument`; the reducer
 // safety check reuses `applyMessage`. No DOM, no network.
 
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 
 import {

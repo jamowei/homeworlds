@@ -37,8 +37,11 @@ In der Bank wird nicht eingerastet.
 
 ## Tests
 
+Voraussetzung ist [Bun](https://bun.sh/) (getestet mit 1.4); Bun bringt den
+Test-Runner mit, es gibt nichts zu installieren.
+
 ```sh
-npm test
+bun test
 ```
 
 ## Deployment (GitHub Pages)
@@ -79,9 +82,9 @@ dieser Seite: `signal.config.js` enthält die Adresse des deployten Workers.
 
    ```sh
    cd worker
-   npm install
-   npx wrangler dev      # http://localhost:8787, /health, /signal und /turn
-   npx wrangler deploy   # braucht `wrangler login` oder CLOUDFLARE_API_TOKEN
+   bun install
+   bunx wrangler dev      # http://localhost:8787, /health, /signal und /turn
+   bunx wrangler deploy   # braucht `wrangler login` oder CLOUDFLARE_API_TOKEN
    ```
 
 3. `ALLOWED_ORIGINS` in `worker/wrangler.toml` muss die Herkunft der Seite
@@ -90,13 +93,13 @@ dieser Seite: `signal.config.js` enthält die Adresse des deployten Workers.
    offen). Der Wert wird **exakt** mit dem `Origin`-Header verglichen, und ein
    Origin trägt keinen Pfad: für `https://user.github.io/homeworlds/play.html`
    gehört `https://user.github.io` hinein. `ALLOW_MISSING_ORIGIN` nur lokal für
-   Node-Testclients auf `"1"` setzen.
+   Bun-Testclients auf `"1"` setzen.
 
 `GET /health` liefert `{"ok":true}` und ist der Deploy-Check.
 
 **Eigener Deploy / Fork.** Dann gehören drei Stellen zusammen: die Adresse in
 `signal.config.js`, `ALLOWED_ORIGINS` in `worker/wrangler.toml` und das
-TURN-Secret `TURN_API_KEY` (`npx wrangler secret put TURN_API_KEY`). Mit der
+TURN-Secret `TURN_API_KEY` (`bunx wrangler secret put TURN_API_KEY`). Mit der
 committeten Adresse, aber fremder Herkunft, antwortet der Worker auf den
 Upgrade mit `403`; das Brett zeigt die Fehlerzeile und den manuellen Fallback.
 
@@ -134,7 +137,7 @@ liegt als Secret im Worker:
 
 ```sh
 cd worker
-npx wrangler secret put TURN_API_KEY   # einmalig, nicht im Repo
+bunx wrangler secret put TURN_API_KEY   # einmalig, nicht im Repo
 ```
 
 Der Worker prüft den `Origin` gegen `ALLOWED_ORIGINS`, bevor er den Key

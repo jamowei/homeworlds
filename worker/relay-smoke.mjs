@@ -1,10 +1,10 @@
 // worker/relay-smoke.mjs
 //
 // Local relay smoke for the signalling worker (plan §13 "Lokaler Worker-Test").
-// Two Node clients (Node 26 ships a global WebSocket, so no dependency) drive
+// Two Bun clients (Bun ships a global WebSocket, so no dependency) drive
 // the real `wrangler dev` instance at the URL passed as argv.
 //
-//   node relay-smoke.mjs ws://localhost:8787/signal [--allow-missing-origin]
+//   bun relay-smoke.mjs ws://localhost:8787/signal [--allow-missing-origin]
 //                        [--origin=http://localhost:8000]
 //
 // `--allow-missing-origin` must match the worker: with `ALLOW_MISSING_ORIGIN=1`
@@ -12,10 +12,10 @@
 //
 // Output: one `ok` line per checked case. No SDP/Candidate content, no room id
 // and no client id are printed — only message types, error codes and close
-// codes. Never name this file `*.test.js`/`*-test.mjs`: `node --test` would
+// codes. Never name this file `*.test.js`/`*-test.mjs`: `bun test` would
 // pick it up.
 //
-// `npm test` at the repo root must not collect this file.
+// `bun test` at the repo root must not collect this file.
 
 import http from 'node:http';
 import { createRoomId } from '../signalling/protocol.js';
@@ -28,7 +28,7 @@ const flags = new Set(argv.filter((arg) => arg.startsWith('--')));
 const positional = argv.filter((arg) => !arg.startsWith('--'));
 const target = positional[0];
 if (!target) {
-  console.error('usage: node relay-smoke.mjs ws://localhost:8787/signal [--allow-missing-origin] [--origin=<url>]');
+  console.error('usage: bun relay-smoke.mjs ws://localhost:8787/signal [--allow-missing-origin] [--origin=<url>]');
   process.exit(2);
 }
 

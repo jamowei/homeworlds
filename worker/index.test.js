@@ -5,7 +5,7 @@
 // (`GET /signal` itself is covered by `room-protocol.test.js` and the relay
 // smoke). The upstream call is stubbed, so no network is involved.
 
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 
 import worker from './index.js';

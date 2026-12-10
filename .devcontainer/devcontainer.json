@@ -1,12 +1,16 @@
 {
   "image": "mcr.microsoft.com/devcontainers/base",
   "features": {
-    "ghcr.io/devcontainers/features/python:1": {},
-    "ghcr.io/devcontainers/features/node:2": { "version": "26" }
+    "ghcr.io/devcontainers-extra/features/bun:1": {},
+    "ghcr.io/devcontainers/features/python:1": { "installTools": false }
   },
   "workspaceMount": "type=bind,source=${localWorkspaceFolder},target=/workspaces/${localWorkspaceFolderBasename},Z",
   "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
-  "postCreateCommand": "curl -fsSL https://omp.sh/install | sh",
+  "initializeCommand": "mkdir -p \"${localEnv:HOME}/.omp\" && touch \"${localEnv:HOME}/.gitconfig\"",
+  "postCreateCommand": "bash -lc 'set -euo pipefail; command -v omp >/dev/null || bun install -g @oh-my-pi/pi-coding-agent'",
+  "remoteEnv": {
+    "PATH": "${containerEnv:PATH}:/home/vscode/.bun/bin"
+  },
   "mounts": [
     "source=${localEnv:HOME}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,readonly,z",
     "source=${localEnv:HOME}/.omp,target=/home/vscode/.omp,type=bind,z"

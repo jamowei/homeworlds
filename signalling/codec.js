@@ -6,7 +6,7 @@
 //
 // Pipeline (both directions): compact JSON -> UTF-8 -> deflate-raw -> base64url.
 // `CompressionStream`/`DecompressionStream` are available in every browser that
-// can also do WebRTC (and in Node), and deflate shrinks an SDP several times
+// can also do WebRTC (and in Bun), and deflate shrinks an SDP several times
 // better than a hand-rolled LZW did — which matters because the whole blob has
 // to fit in a chat message. The original LZW codec is kept for two reasons: as
 // a fallback when CompressionStream is missing, and to decode links produced by

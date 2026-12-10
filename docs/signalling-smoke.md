@@ -1,7 +1,9 @@
 # Signalling — Smoke- und Gate-Protokoll
 
 Rollout abgeschlossen 2026-11-27 (S1–S7 grün, Deploy live, `npm test` 256/256).
-Dieses Dokument bleibt als Evidenz; die Referenz ist `docs/signalling.md`.
+Die Läufe unten sind historische Evidenz aus der Node-Zeit; die Kommandos
+bleiben unverändert. Seit der Umstellung auf Bun gilt `bun test` (siehe
+`README.md`). Referenz ist `docs/signalling.md`.
 
 Ein Eintrag pro geprüftem Gate-Punkt, eine Zeile, committet. Ersetzt
 Session-Logs: nur Befehlsauszug und Ergebnis, keine SDP-/TURN-Inhalte, keine

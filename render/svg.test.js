@@ -1,7 +1,7 @@
 // render/svg.test.js — the camera-clamp maths. `clampCamera` is pure and has
 // no DOM, so it can be checked directly without a browser.
 
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 
 import { clampCamera, mirrorX, mirrorY, PIECE_SIZES, PIECE_HIT_RADIUS } from './svg.js';

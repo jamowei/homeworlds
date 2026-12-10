@@ -18,8 +18,8 @@ Close-Codes und Grenzen: `docs/signalling.md`. Aktivierung und Deploy:
 
 ```bash
 cd worker
-npm install
-npx wrangler dev          # http://localhost:8787, /health, /signal und /turn
+bun install
+bunx wrangler dev          # http://localhost:8787, /health, /signal und /turn
 ```
 
 `/turn` braucht `TURN_API_KEY`; lokal aus `worker/.dev.vars` (git-ignoriert):
@@ -28,12 +28,12 @@ npx wrangler dev          # http://localhost:8787, /health, /signal und /turn
 echo 'TURN_API_KEY="…"' > worker/.dev.vars   # nur lokal, nie committen
 ```
 
-Node-Testclients senden keinen `Origin`-Header. Für den Relay-Smoke deshalb
+Bun-Testclients senden keinen `Origin`-Header. Für den Relay-Smoke deshalb
 `ALLOW_MISSING_ORIGIN=1` **nur lokal**:
 
 ```bash
-npx wrangler dev --var ALLOW_MISSING_ORIGIN:1
-node relay-smoke.mjs ws://localhost:8787/signal --allow-missing-origin
+bunx wrangler dev --var ALLOW_MISSING_ORIGIN:1
+bun relay-smoke.mjs ws://localhost:8787/signal --allow-missing-origin
 ```
 
 `worker/wrangler.toml` hält `ALLOW_MISSING_ORIGIN = "0"`; ohne Flag wird ein
@@ -53,7 +53,7 @@ bleibt in jedem Fall offen (Deploy-Check).
   Best effort innerhalb einer Isolate; ein harter Schutz braucht eine
   Cloudflare-Rate-Limiting-Regel
 - `TURN_DOMAIN` — Metered-Domain, ohne Schema (z. B. `app.metered.live`)
-- `TURN_API_KEY` — **Secret**, nicht Var: `npx wrangler secret put TURN_API_KEY`
+- `TURN_API_KEY` — **Secret**, nicht Var: `bunx wrangler secret put TURN_API_KEY`
 
 ### `GET /turn`
 
@@ -77,4 +77,4 @@ Upstream-Aufruf.
 - keine Logs von SDP, Candidates, voller Raum-ID oder `clientId`
 - `/turn` loggt weder Key noch Upstream-URL und gibt beides nie an den Client
 - `relay-smoke.mjs` heißt bewusst nicht `*.test.js`/`*-test.mjs`, damit
-  `node --test` es nicht einsammelt
+  `bun test` es nicht einsammelt
