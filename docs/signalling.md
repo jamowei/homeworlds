@@ -7,8 +7,6 @@ nicht mehr die Abarbeitung.
 
 - Ablauf für Menschen (aktivieren, lokal starten, deployen, Fork): `README.md`
   § „Optional: Signalisierung“ und `worker/README.md`.
-- Gate-Evidenz des Rollouts (eine Zeile pro geprüftem Fall):
-  `docs/signalling-smoke.md`.
 - Wahrheit über Details: `signalling/protocol.js`, `worker/room-protocol.js`
   und ihre Tests.
 
