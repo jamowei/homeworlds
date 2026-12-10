@@ -1,0 +1,55 @@
+# Publishes only the files the static app actually needs. The repository also
+# contains tests, documentation, the Cloudflare worker and agent tooling; none
+# of that belongs on the public site.
+#
+# Requires Settings -> Pages -> Source: "GitHub Actions". While the source is
+# still "Deploy from a branch", pushes keep publishing the whole branch and
+# this workflow's deploy step fails (the site itself stays up).
+name: Deploy site
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stage publishable files
+        run: |
+          set -eu
+          mkdir -p _site/app _site/core _site/presence _site/render \
+            _site/signalling _site/storage _site/styles _site/transport _site/assets
+          cp index.html play.html guide.html app.js signal.config.js turn.config.js LICENSE _site/
+          cp app/roles.js app/status.js app/ui.js _site/app/
+          cp core/io.js core/state.js _site/core/
+          cp presence/messages.js _site/presence/
+          cp render/svg.js _site/render/
+          cp signalling/codec.js signalling/protocol.js _site/signalling/
+          cp storage/store.js _site/storage/
+          cp styles/play.css styles/style.css _site/styles/
+          cp transport/broadcast.js transport/hub.js transport/ice-queue.js \
+            transport/peers.js transport/signalling.js transport/webrtc.js _site/transport/
+          cp assets/favicon.svg assets/homeworlds_handout.pdf _site/assets/
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4

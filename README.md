@@ -41,11 +41,29 @@ In der Bank wird nicht eingerastet.
 npm test
 ```
 
+## Deployment (GitHub Pages)
+
+Die Seite wird über `.github/workflows/pages.yml` als Artefakt
+veröffentlicht. Der Workflow kopiert nur die Laufzeitdateien nach `_site`;
+Tests, `docs/`, `worker/`, `package.json`, `.pi/` und Tooling landen nicht auf
+der Seite.
+
+Einmalig in GitHub einstellen: **Settings → Pages → Source = „GitHub
+Actions“**. Solange dort „Deploy from a branch“ steht, publiziert weiterhin der
+ganze Branch, und der Deploy-Schritt des Workflows schlägt fehl (die Seite
+bleibt dabei erreichbar).
+
+Empfohlen: Branch Protection für `main` (Review + Status-Check), damit kein
+Direkt-Push ungeprüft live geht. GitHub Pages setzt keine eigenen
+Security-Header; CSP und Referrer-Policy stehen deshalb als `<meta>` in den drei
+HTML-Dateien. Wird `SIGNAL_URL` auf einen anderen Worker-Host geändert, muss
+dieser dort in `connect-src` ergänzt werden.
+
 ## Optional: Signalisierung (kurze Raum-Links)
 
 Ohne Signalisierung verbinden sich zwei Browser per manuellem Einladungs-/
 Antwort-Link oder per BroadcastChannel im selben Browser. Mit Signalisierung
-gibt es kurze `?room=`-Links über einen kleinen Cloudflare-Worker; dann
+gibt es kurze `#room=`-Links über einen kleinen Cloudflare-Worker; dann
 verbinden sich zwei getrennte Browser ohne Copy-Paste. Das ist der Default
 dieser Seite: `signal.config.js` enthält die Adresse des deployten Workers.
 
@@ -86,7 +104,10 @@ Bleibt `SIGNAL_URL` leer, verhält sich die App exakt wie bisher: manueller
 Link, kein Netzwerk zum Worker. Ein Worker-Ausfall ist eingeplant — dann
 erscheint eine Fehlerzeile und „Manuellen Link verwenden“ bleibt verfügbar.
 Ein Raum läuft 2 h nach dem ersten Join ab (`ROOM_TTL_SECONDS` in
-`worker/wrangler.toml`).
+`worker/wrangler.toml`). Der Worker begrenzt zusätzlich die Anfragen pro IP und
+Minute (`TURN_RATE_LIMIT`/`SIGNAL_RATE_LIMIT`, Default 30/60) — großzügig
+bemessen, damit normales Spielen nie anschlägt; ein harter Schutz gegen
+verteilte Angriffe braucht zusätzlich eine Cloudflare-Rate-Limiting-Regel.
 
 `worker/` ist die einzige Ausnahme zur Regel „keine Abhängigkeiten“: die
 Deploy-Einheit hat `wrangler` als Dev-Dependency in `worker/package.json`. Das

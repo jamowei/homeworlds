@@ -60,6 +60,10 @@ const SIGNAL_OFFER_TIMEOUT_MS = 15000;
 // Candidates are trickled in small groups instead of one WebSocket message per
 // candidate.
 const SIGNAL_CANDIDATE_BATCH_MS = 120;
+// The room id is the secret of a room, so new short links carry it in the URL
+// fragment: a fragment is never sent to the HTTP server (or its logs), unlike
+// `?room=`. Reading the query as well keeps links already in flight working.
+const ROOM_HASH_PREFIX = '#room=';
 
 function resumeSkipped() {
   try {
@@ -960,18 +964,19 @@ function ensureSignalClientId() {
   return created;
 }
 
-// A short link keeps every other query parameter (`?game=`, …) but replaces the
-// room. `baseUrl()` would carry the current `?room` along, hence a real URL.
+// A short link keeps every other query parameter (`?game=`, …), drops a legacy
+// `?room` and carries the room in the fragment. `baseUrl()` would carry the
+// current query along, hence a real URL.
 function roomLinkFor(roomId) {
   const url = new URL(location.href);
-  url.hash = '';
-  url.searchParams.set('room', roomId);
+  url.searchParams.delete('room');
+  url.hash = `${ROOM_HASH_PREFIX}${roomId}`;
   return url.toString();
 }
 
-// Single use: the guest copies the room into the tab state and drops the
-// parameter *before* the WebSocket connect (§6.2). A reload then starts the
-// resume gate instead of re-joining a room that is already full.
+// Single use: the guest copies the room into the tab state and drops it from
+// the address bar *before* the WebSocket connect (§6.2). A reload then starts
+// the resume gate instead of re-joining a room that is already full.
 async function prepareRoomHash(roomId) {
   signalRoomHash = null;
   try {
@@ -993,15 +998,28 @@ function clearRoomParam() {
   } catch {
     return null;
   }
-  const room = url.searchParams.get('room');
-  if (!room) return null;
+  const hash = url.hash || '';
+  const hasRoomHash = hash.startsWith(ROOM_HASH_PREFIX);
+  const fromHash = hasRoomHash ? hash.slice(ROOM_HASH_PREFIX.length) : null;
+  const room = fromHash || url.searchParams.get('room');
+  if (hasRoomHash) url.hash = '';
+  if (!room) {
+    if (hasRoomHash) clearAddressBar(url);
+    return null;
+  }
   url.searchParams.delete('room');
+  clearAddressBar(url);
+  return room;
+}
+
+// Drops the consumed room from the address bar. A failure is harmless: the tab
+// state already holds the room, and the single-use guard is best effort.
+function clearAddressBar(url) {
   try {
     history.replaceState(null, '', url.pathname + url.search + url.hash);
   } catch {
-    /* history is not available; the tab state already holds the room */
+    /* history is not available */
   }
-  return room;
 }
 
 // Close codes arrive as numbers in an `error` message and as strings on the
@@ -1799,7 +1817,7 @@ if (webRtcBlockReason()) {
 // Opening a host invite link asks the guest for a name before joining, then
 // produces the reply. A reply link is handled immediately (the host already
 // named themselves when creating the game).
-// A `?room=` invite wins over both the hash invite and the resume gate (§6.2,
+// A `#room=` invite (legacy `?room=`) wins over both the hash invite and the resume gate (§6.2,
 // §10.4): the room is taken into the tab state and removed from the address bar
 // *here*, long before any WebSocket connect. A reload then resumes instead of
 // joining a room that is already full.

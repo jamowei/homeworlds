@@ -116,7 +116,7 @@ export function createUi({ root = document } = {}) {
     showGate(true);
   }
 
-  // A `?room=` invite: the guest only needs a name, no pasted code. The room
+  // A `#room=` invite (legacy `?room=`): the guest only needs a name, no pasted code. The room
   // itself stays in `app.js`; this only switches the gate into "accept" mode.
   function showRoomInviteGate(roomId) {
     pendingInvite = null;

@@ -22,6 +22,12 @@ ALLOWED_ORIGINS = "http://localhost:8000,http://127.0.0.1:8000,https://jamowei.g
 ALLOW_MISSING_ORIGIN = "0"
 # TTL of a room, counted from the first join. Restart `wrangler dev` to change.
 ROOM_TTL_SECONDS = "7200"
+# Per-IP requests per minute at the worker front door (best effort inside one
+# isolate; a Cloudflare rate-limiting rule is the hard guarantee). Generous for
+# normal play: /turn is cached by the page for 10 min, /signal is one upgrade
+# per connection. Raising a var takes effect on the next deploy.
+TURN_RATE_LIMIT = "30"
+SIGNAL_RATE_LIMIT = "60"
 # TURN relay (Metered). The API key is a secret, not a var:
 #   npx wrangler secret put TURN_API_KEY
 # Local dev reads it from `worker/.dev.vars` (git-ignored). Without the secret

@@ -30,6 +30,8 @@ import {
   buildFlipMessage,
   buildResetMessage,
   buildSendHomeMessage,
+  clampX,
+  clampY,
   clampZoom,
   homePosition,
   mergeDocuments,
@@ -511,6 +513,38 @@ test('mergeDocuments ignores a corrupt remote-only piece', () => {
   };
   const merged = mergeDocuments(local, remote);
   assert.equal(merged.pieces['purple-huge-9'], undefined);
+});
+
+test('mergeDocuments normalises a remote-only piece like any incoming piece', () => {
+  const id = pieceId('yellow', 3, 3);
+  const local = createDocument('g1');
+  const remote = createDocument('g1');
+  remote.pieces[id] = { ...remote.pieces[id], x: WORLD.width * 10, y: -1000, version: 5, by: 'b' };
+  delete local.pieces[id];
+
+  const merged = mergeDocuments(local, remote);
+  assert.equal(merged.pieces[id].x, clampX(WORLD.width * 10));
+  assert.equal(merged.pieces[id].y, clampY(-1000));
+  assert.equal(merged.pieces[id].version, 5);
+  assert.equal(merged.pieces[id].by, 'b');
+});
+
+test('mergeDocuments ignores a malformed remote camera', () => {
+  const local = createDocument('g1');
+  const remote = { ...createDocument('g1'), camera: { x: NaN, y: 0, zoom: 1, version: 99, by: 'b' } };
+  assert.deepEqual(mergeDocuments(local, remote).camera, local.camera);
+});
+
+test('mergeDocuments clamps a newer remote camera', () => {
+  const local = createDocument('g1');
+  const remote = {
+    ...createDocument('g1'),
+    camera: { x: 10, y: 20, zoom: 99, version: 42, by: 'b' },
+  };
+  const camera = mergeDocuments(local, remote).camera;
+  assert.equal(camera.zoom, MAX_ZOOM);
+  assert.equal(camera.version, 42);
+  assert.equal(camera.by, 'b');
 });
 
 // --- migrateBoard (older Bank layouts) ----------------------------------

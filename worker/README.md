@@ -48,6 +48,10 @@ bleibt in jedem Fall offen (Deploy-Check).
 - `ROOM_TTL_SECONDS` — Default `7200`; wirkt nach Neustart von
   `wrangler dev` und nur für **neue** Räume (Alarm wird beim ersten Join
   gesetzt)
+- `TURN_RATE_LIMIT` / `SIGNAL_RATE_LIMIT` — Anfragen pro
+  `CF-Connecting-IP` und Minute an `/turn` bzw. `/signal`, Default `30`/`60`.
+  Best effort innerhalb einer Isolate; ein harter Schutz braucht eine
+  Cloudflare-Rate-Limiting-Regel
 - `TURN_DOMAIN` — Metered-Domain, ohne Schema (z. B. `app.metered.live`)
 - `TURN_API_KEY` — **Secret**, nicht Var: `npx wrangler secret put TURN_API_KEY`
 
@@ -57,9 +61,14 @@ Gibt die Metered-`iceServers`-Liste durch (unverändert, `cache-control:
 no-store`, CORS nur für erlaubte Origins). Der Key bleibt im Worker: Metereds
 Credentials-Endpoint nimmt ihn als Query-Parameter und hat keine
 Origin-Beschränkung, ein Key in ausgeliefertem Frontend-Code wäre also von
-jeder Seite und jedem Klon nutzbar. Der Origin-Check hier ist die einzige
-wirksame Schranke. Fehlt das Secret: `503 turn not configured`; Upstream-Fehler:
-`502`; fremde Herkunft: `403`, ohne Upstream-Aufruf.
+jeder Seite und jedem Klon nutzbar. Der Origin-Check hält fremde **Browser**-
+Seiten ab, ist aber keine Authentifizierung: ein Nicht-Browser-Client kann den
+`Origin`-Header fälschen. Deshalb begrenzt der Worker zusätzlich pro IP und
+Minute (`TURN_RATE_LIMIT`); für einen harten Schutz kommt eine
+Cloudflare-Rate-Limiting-/WAF-Regel auf `/turn` und `/signal` dazu. Fehlt das
+Secret: `503 turn not configured`; Upstream-Fehler: `502`; Limit erreicht:
+`429 rate limited` mit `retry-after`; fremde Herkunft: `403`, ohne
+Upstream-Aufruf.
 
 ## Grenzen
 

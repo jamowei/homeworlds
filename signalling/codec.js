@@ -36,6 +36,12 @@ const SUPPORTS_DEFLATE =
   typeof Blob === 'function' &&
   typeof Response === 'function';
 
+// A decoded blob is a WebRTC offer/answer; real SDPs are a few KB. The cap
+// stops a tiny invite link from being used as a decompression bomb. Base64
+// cannot exceed 4/3 of the decoded size, so the encoded form is bounded too.
+const MAX_BLOB_BYTES = 256 * 1024;
+const MAX_ENCODED_CHARS = 4 * 1024 * 1024;
+
 // ---------------------------------------------------------------------------
 // base64url (RFC 4648 §5), hand-rolled so there is no dependency on btoa/Buffer
 // ---------------------------------------------------------------------------
@@ -65,6 +71,7 @@ function bytesToBase64Url(bytes) {
 
 function base64UrlToBytes(text) {
   // Accept optional padding and either url-safe or standard alphabet.
+  if (text.length > MAX_ENCODED_CHARS) return null;
   const s = text.replace(/=+$/u, '');
   if (s.length % 4 === 1) return null;
   const out = new Uint8Array(Math.floor((s.length * 3) / 4));
@@ -187,6 +194,7 @@ function lzwDecompress(bytes) {
       return null;
     }
     out += entry;
+    if (out.length > MAX_BLOB_BYTES) return null;
     if (prev !== null && next < DICT_LIMIT) {
       dict.set(next, prev + entry[0]);
       next++;
@@ -205,9 +213,39 @@ async function deflateBytes(bytes) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
+// Reads a web stream into one buffer, or null once it grows past `limit`.
+// Cancelling the reader stops the decompressor, so a bomb is aborted early
+// instead of being materialised first.
+async function readLimited(stream, limit) {
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 async function inflateBytes(bytes) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  return readLimited(stream, MAX_BLOB_BYTES);
 }
 
 // UTF-8 bytes -> JSON object, or null. Rejects anything that is not a plain

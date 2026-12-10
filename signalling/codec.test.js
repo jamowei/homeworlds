@@ -51,6 +51,12 @@ test('non-ASCII and unicode survive the round-trip', async () => {
   assert.deepEqual(await decodePaste(await encodePaste(blob)), blob);
 });
 
+test('an oversized decompressed payload is rejected instead of being allocated', async () => {
+  const blob = { ...BLOB, sdp: 'x'.repeat(300 * 1024) };
+  const payload = await encodeBlob(blob);
+  assert.equal(await decodeBlob(payload), null);
+});
+
 test('a long repetitive blob is compressed below its raw JSON length', async () => {
   const blob = { v: 1, role: 'host', gameId: 'g', sdp: 'a=mid:0\r\n'.repeat(200) };
   const payload = await encodeBlob(blob);

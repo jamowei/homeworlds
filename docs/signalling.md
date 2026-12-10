@@ -82,6 +82,11 @@ unterscheidbar.
 - Routen: `GET /health` (Deploy-Check, ohne Origin-Check), `GET /signal`
   (WebSocket-Upgrade, Origin gegen `ALLOWED_ORIGINS`), `GET /turn`
   (TURN-Credentials, Key als Secret; siehe `worker/README.md`).
+- Front-Door-Rate-Limit pro `CF-Connecting-IP` und Minute: 30 für `/turn`,
+  60 für `/signal` (`TURN_RATE_LIMIT`/`SIGNAL_RATE_LIMIT` in
+  `worker/wrangler.toml`), Antwort `429` mit `retry-after`. Best effort
+  innerhalb einer Isolate; ein harter Schutz braucht eine
+  Cloudflare-Rate-Limiting-Regel.
 - Ein Durable Object `SignalRoom` pro `room`: max. 2 offene Sockets, Tags für
   `clientId`/`role`, Hibernation-fähig.
 - TTL: Alarm nur beim **ersten** Join gesetzt (`ROOM_TTL_SECONDS`, Default
@@ -104,8 +109,10 @@ unterscheidbar.
 Reconnect-Semantik: bei reinem WS-Abbruch bleibt Transport und
 `RTCPeerConnection` stehen (kein zweites `hello`/`sync`). Bei `failed` oder
 Reload gibt es einen neuen PC + DataChannel und danach genau **ein**
-Merge-Sync. `?room` wird direkt nach der Übernahme aus der URL entfernt und
-nur im Tab-State gehalten; der manuelle Fallback-Link enthält keine Room-ID.
+Merge-Sync. `#room=` (bzw. ein altes `?room=`) wird direkt nach der Übernahme
+aus der URL entfernt und nur im Tab-State gehalten; der manuelle
+Fallback-Link enthält keine Room-ID. Neue Links nutzen das Fragment, damit die
+Raum-ID nie im HTTP-Request oder in Server-Logs landet.
 
 ## Vor einem Commit prüfen
 

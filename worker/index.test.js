@@ -146,6 +146,45 @@ test('/health and unknown paths keep their behaviour', async () => {
   assert.equal(missing.status, 404);
 });
 
+test('/turn slows a hot client down without calling the upstream past the limit', async () => {
+  const limitedEnv = env({ TURN_RATE_LIMIT: '1' });
+  const makeRequest = () =>
+    new Request(`${BASE}/turn`, { headers: { Origin: ORIGIN, 'CF-Connecting-IP': '198.51.100.77' } });
+
+  const first = await withUpstream(okUpstream(ICE_JSON), () => worker.fetch(makeRequest(), limitedEnv));
+  assert.equal(first.response.status, 200);
+
+  const second = await withUpstream(okUpstream(ICE_JSON), () => worker.fetch(makeRequest(), limitedEnv));
+  assert.equal(second.response.status, 429);
+  assert.equal(second.response.headers.get('access-control-allow-origin'), ORIGIN, 'CORS stays readable');
+  assert.equal(second.response.headers.get('retry-after'), '60');
+  assert.deepEqual(second.seen, [], 'the upstream is never called past the limit');
+});
+
+test('/signal rate-limits upgrades before a Durable Object is involved', async () => {
+  const hits = [];
+  const stubEnv = env({
+    SIGNAL_RATE_LIMIT: '1',
+    ROOMS: {
+      idFromName: (name) => name,
+      get: () => ({
+        fetch: async () => {
+          hits.push('do');
+          return new Response('ok');
+        },
+      }),
+    },
+  });
+  const makeRequest = () =>
+    new Request(`${BASE}/signal?room=AAAAAAAAAAAAAAAAAAAAAA&role=host&client=cccccccccccccccccccccc`, {
+      headers: { Origin: ORIGIN, Upgrade: 'websocket', 'CF-Connecting-IP': '198.51.100.78' },
+    });
+
+  assert.equal((await worker.fetch(makeRequest(), stubEnv)).status, 200);
+  assert.equal((await worker.fetch(makeRequest(), stubEnv)).status, 429);
+  assert.deepEqual(hits, ['do'], 'the second request never reaches the Durable Object');
+});
+
 test('/signal without an upgrade still answers 426 before any Origin check', async () => {
   const response = await worker.fetch(
     new Request(`${BASE}/signal?room=AAAAAAAAAAAAAAAAAAAAAA&role=host&client=cccccccccccccccccccccc`),

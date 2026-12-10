@@ -20,6 +20,18 @@ const TURN_PATH = '/turn';
 const HEALTH_PATH = '/health';
 const TURN_UPSTREAM_PATH = '/api/v1/turn/credentials';
 
+// Best-effort front-door limit, so a single hot client cannot hammer the TURN
+// upstream or create Durable Objects without bound. Cloudflare isolates do not
+// share memory, so this caps one instance; a hard guarantee needs a Cloudflare
+// rate-limiting rule. Limits are deliberately generous: normal play makes one
+// /turn call per page load (cached for 10 min) and one /signal upgrade per
+// connection. Both can be tuned in `wrangler.toml`.
+const CLIENT_RATE_WINDOW_MS = 60_000;
+const DEFAULT_TURN_RATE_LIMIT = 30;
+const DEFAULT_SIGNAL_RATE_LIMIT = 60;
+const CLIENT_RATE_LIMIT_MAX_KEYS = 10_000;
+const clientRates = new Map();
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -52,6 +64,12 @@ export default {
     // response, not a close 4000: 4000 means bad parameters (plan §8.1/§13).
     if (!isOriginAllowed(request, env)) {
       return textResponse('origin not allowed', 403);
+    }
+
+    // A client that opens upgrades in a tight loop is cut off before a Durable
+    // Object is involved at all. Normal play stays far below the limit.
+    if (isRateLimited(request, env, 'signal', DEFAULT_SIGNAL_RATE_LIMIT)) {
+      return textResponse('rate limited', 429, { 'retry-after': '60' });
     }
 
     // One Durable Object per room id; the id itself is never logged.
@@ -93,6 +111,13 @@ async function turnResponse(request, env) {
   // A rejection is an HTTP response, like on `/signal` — never a body with the
   // key or the upstream URL in it.
   if (!allowed) return textResponse('origin not allowed', 403);
+  if (isRateLimited(request, env, 'turn', DEFAULT_TURN_RATE_LIMIT)) {
+    return textResponse('rate limited', 429, {
+      ...cors,
+      'retry-after': '60',
+      'cache-control': 'no-store',
+    });
+  }
 
   const domain = normaliseDomain(env.TURN_DOMAIN);
   const key = typeof env.TURN_API_KEY === 'string' ? env.TURN_API_KEY.trim() : '';
@@ -126,6 +151,39 @@ function jsonResponse(value, status = 200) {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8' },
   });
+}
+
+// Sliding-window counter per (bucket, client IP). `CF-Connecting-IP` is set by
+// Cloudflare and cannot be spoofed by a client; local dev without it shares the
+// `local` bucket, which is fine for the generous defaults.
+function rateLimitFor(env, bucket, fallback) {
+  const name = bucket === 'turn' ? 'TURN_RATE_LIMIT' : 'SIGNAL_RATE_LIMIT';
+  const value = Number(env?.[name]);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+function isRateLimited(request, env, bucket, fallback) {
+  const ip = request.headers.get('CF-Connecting-IP') || 'local';
+  const key = `${bucket}:${ip}`;
+  const limit = rateLimitFor(env, bucket, fallback);
+  const now = Date.now();
+  const recent = (clientRates.get(key) || []).filter((stamp) => now - stamp < CLIENT_RATE_WINDOW_MS);
+  if (recent.length >= limit) {
+    clientRates.set(key, recent);
+    return true;
+  }
+  recent.push(now);
+  clientRates.set(key, recent);
+  if (clientRates.size > CLIENT_RATE_LIMIT_MAX_KEYS) pruneClientRates(now);
+  return false;
+}
+
+function pruneClientRates(now) {
+  for (const [key, stamps] of clientRates) {
+    if (!stamps.length || now - stamps[stamps.length - 1] >= CLIENT_RATE_WINDOW_MS) {
+      clientRates.delete(key);
+    }
+  }
 }
 
 // `Origin` is missing for Node clients (global WebSocket sends none) and for

@@ -633,19 +633,29 @@ export function mergeDocuments(local, remote) {
   }
 
   // Pieces the local replica has never seen still arrive, still per-piece LWW.
-  // A corrupt remote-only piece is dropped rather than trusted.
+  // A corrupt remote-only piece is dropped rather than trusted; a valid one is
+  // normalised like any other incoming piece (clamped coordinates, numeric
+  // version, string author).
   for (const id of Object.keys(remotePieces)) {
     if (id in out.pieces) continue;
     const theirs = remotePieces[id];
-    if (isValidPiece(theirs) && theirs.id === id) {
-      out.pieces[id] = theirs;
-    }
+    const normalised = normalisePiece(theirs, { id, color: theirs?.color, size: theirs?.size });
+    if (normalised) out.pieces[id] = normalised;
   }
 
   const localCamera = local.camera;
   const remoteCamera = remote.camera;
-  if (localCamera && remoteCamera && isNewer(remoteCamera.version, remoteCamera.by, localCamera.version, localCamera.by)) {
-    out.camera = remoteCamera;
+  if (
+    isValidCamera(remoteCamera) &&
+    isNewer(remoteCamera.version, remoteCamera.by, localCamera?.version, localCamera?.by)
+  ) {
+    out.camera = {
+      x: remoteCamera.x,
+      y: remoteCamera.y,
+      zoom: clampZoom(remoteCamera.zoom),
+      version: Number(remoteCamera.version),
+      by: typeof remoteCamera.by === 'string' ? remoteCamera.by : '',
+    };
   }
 
   return out;
